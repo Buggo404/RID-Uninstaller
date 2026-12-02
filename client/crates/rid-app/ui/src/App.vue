@@ -148,6 +148,7 @@ const menus = computed<{ label: string; items: MenuItem[] }[]>(() => [
           { label: t("view.langAuto"), checked: prefs.lang === "auto", run: () => (prefs.lang = "auto") },
           { label: "简体中文", checked: prefs.lang === "zh", run: () => (prefs.lang = "zh") },
           { label: "English", checked: prefs.lang === "en", run: () => (prefs.lang = "en") },
+          { label: "Español", checked: prefs.lang === "es", run: () => (prefs.lang = "es") },
           { label: "Português (Brasil)", checked: prefs.lang === "pt", run: () => (prefs.lang = "pt") },
         ],
       },
