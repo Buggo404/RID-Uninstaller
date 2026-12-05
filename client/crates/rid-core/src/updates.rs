@@ -66,6 +66,16 @@ fn update(source: Source, package: &str, name: &str, installed: &str, available:
     }
 }
 
+/// Keeps the first entry for each [`Update::id`]: a program registered under both HKCU and HKLM
+/// shows up twice in `winget upgrade`, though one `winget upgrade --id` updates it.
+fn dedup(items: Vec<Update>) -> Vec<Update> {
+    let mut seen = std::collections::HashSet::new();
+    items
+        .into_iter()
+        .filter(|u| seen.insert(u.id.clone()))
+        .collect()
+}
+
 /// Runs a program, returning its standard output whatever its exit code: the package tools
 /// exit non-zero when they have something to report. `None` when it cannot run or hangs.
 fn capture(program: &str, args: &[&str]) -> Option<String> {
@@ -347,7 +357,7 @@ fn parse_winget(text: &str) -> Vec<Update> {
             available,
         ));
     }
-    out
+    dedup(out)
 }
 
 fn cargo() -> Result<Vec<Update>, String> {
@@ -504,6 +514,7 @@ pub fn list_with(mut on_source: impl FnMut(&str, &Result<Vec<Update>, String>)) 
         }
         drop(sender);
         for (name, result) in receiver {
+            let result = result.map(dedup);
             match &result {
                 Ok(found) => results.updates.extend(found.iter().cloned()),
                 Err(reason) => results.warnings.push(format!("{name}: {reason}")),
@@ -511,6 +522,7 @@ pub fn list_with(mut on_source: impl FnMut(&str, &Result<Vec<Update>, String>)) 
             on_source(name, &result);
         }
     });
+    results.updates = dedup(results.updates);
     results
         .updates
         .sort_by_cached_key(|u| (u.name.to_lowercase(), u.id.clone()));
@@ -666,6 +678,16 @@ Visual Studio Community 2022                                 Microsoft.VisualStu
                 "Visual Studio Community 2022"
             )
         );
+    }
+
+    /// Issue #4: a program listed twice by `winget upgrade` must not produce duplicate row keys.
+    #[test]
+    fn winget_duplicate_package_ids_are_collapsed() {
+        let text = "名称      ID                    版本    可用     源\n\
+CC Switch farion1231.CC-Switch  4.0.27  4.0.35   winget\n\
+CC Switch farion1231.CC-Switch  4.0.27  4.0.35   winget\n";
+        let found = parse_winget(text);
+        assert_eq!(found.len(), 1, "{found:?}");
     }
 
     #[test]

@@ -194,6 +194,7 @@ export const upgrades = reactive({
 export const upgradeOf = reactive(new Map<string, UpdateItem>());
 
 const byName = (a: UpdateItem, b: UpdateItem) => a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true });
+const uniqueUpdates = (list: UpdateItem[]) => [...new Map(list.map((u) => [u.id, u])).values()].sort(byName);
 
 /** Progress and failures of the run in progress, so the window and the sidebar agree. */
 export const upgradeJob = reactive({
@@ -227,30 +228,37 @@ export async function upgradePackages(items: UpdateItem[]) {
     await Promise.all([refreshUpdates().catch(console.error), refresh().catch(console.error)]);
   }
 }
+let updateRun: Promise<void> | null = null;
+
 /** Checks every source at once. Each one is shown as soon as it answers, and the badges in the
  * program list are filled in from the same check. */
-export async function refreshUpdates() {
-  upgrades.loading = true;
-  upgrades.items = [];
-  upgrades.warnings = [];
-  const unlisten = await listen<[string, UpdateItem[], string | null]>("updates-source", ({ payload: [, found, error] }) => {
-    if (error) upgrades.warnings.push(error);
-    if (found.length) upgrades.items = [...upgrades.items, ...found].sort(byName);
-  });
-  try {
-    const report = await api.updatesList();
-    upgrades.items = report.updates;
-    upgrades.warnings = report.warnings;
-    const apps = new Map(inv.value.apps.map((a) => [a.id, a]));
-    for (const app of apps.values()) app.update = null;
-    upgradeOf.clear();
-    for (const [id, item] of report.badges) {
-      upgradeOf.set(id, item);
-      const app = apps.get(id);
-      if (app) app.update = item.available;
+export function refreshUpdates(): Promise<void> {
+  if (updateRun) return updateRun;
+  updateRun = (async () => {
+    upgrades.loading = true;
+    upgrades.items = [];
+    upgrades.warnings = [];
+    const unlisten = await listen<[string, UpdateItem[], string | null]>("updates-source", ({ payload: [, found, error] }) => {
+      if (error) upgrades.warnings.push(error);
+      if (found.length) upgrades.items = uniqueUpdates([...upgrades.items, ...found]);
+    });
+    try {
+      const report = await api.updatesList();
+      upgrades.items = uniqueUpdates(report.updates);
+      upgrades.warnings = report.warnings;
+      const apps = new Map(inv.value.apps.map((a) => [a.id, a]));
+      for (const app of apps.values()) app.update = null;
+      upgradeOf.clear();
+      for (const [id, item] of report.badges) {
+        upgradeOf.set(id, item);
+        const app = apps.get(id);
+        if (app) app.update = item.available;
+      }
+    } finally {
+      upgrades.loading = false;
+      updateRun = null;
+      unlisten();
     }
-  } finally {
-    upgrades.loading = false;
-    unlisten();
-  }
+  })();
+  return updateRun;
 }

@@ -222,8 +222,9 @@ function show(c: ListCategory) {
 }
 
 const refreshing = ref(false);
+const busy = computed(() => refreshing.value || (view.value === "updates" && upgrades.loading));
 async function reload() {
-  if (refreshing.value) return;
+  if (busy.value) return;
   refreshing.value = true;
   // The icon makes at least one full turn, so even an instant refresh is seen to have happened.
   const turn = new Promise((done) => setTimeout(done, 600));
@@ -472,8 +473,8 @@ onUnmounted(() => removeEventListener("keydown", onKey));
         <button
           type="button"
           class="icon-btn"
-          :class="{ spinning: refreshing }"
-          :disabled="refreshing"
+          :class="{ spinning: busy }"
+          :disabled="busy"
           :title="`${t('tb.refresh')} (F5)`"
           :aria-label="t('tb.refresh')"
           @click="reload"

@@ -31,6 +31,8 @@ function toggle(u: UpdateItem) {
 
 async function run(items: UpdateItem[]) {
   await upgradePackages(items).catch(report);
+  const ids = new Set(upgrades.items.map((u) => u.id));
+  for (const id of [...chosen.value]) if (!ids.has(id)) chosen.value.delete(id);
   const failed = upgradeJob.failures;
   if (failed.length) report(failed.map((f) => `${f.name}: ${f.message}`).join("\n"));
 }
