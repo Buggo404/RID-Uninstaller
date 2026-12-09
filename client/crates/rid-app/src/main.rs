@@ -293,7 +293,11 @@ fn app_version() -> &'static str {
 struct Release {
     version: String,
     notes: String,
+    /// The portable edition cannot run the installer over itself: the user fetches the new archive.
+    portable: bool,
 }
+
+const DOWNLOADS: &str = "https://github.com/Buggo404/RID-Uninstaller/releases/latest";
 
 /// The updater for this program's server. Whatever the server says, an installer is only
 /// accepted when its signature matches the key built into the program (tauri.conf.json).
@@ -309,13 +313,16 @@ fn updater(app: &tauri::AppHandle) -> CmdResult<tauri_plugin_updater::Updater> {
 #[tauri::command]
 async fn check_update(app: tauri::AppHandle) -> CmdResult<Option<Release>> {
     let found = updater(&app)?.check().await.map_err(err)?;
-    Ok(found.map(|update| Release { notes: update.body.clone().unwrap_or_default(), version: update.version }))
+    Ok(found.map(|update| Release { notes: update.body.clone().unwrap_or_default(), version: update.version, portable: rid_core::paths::is_portable() }))
 }
 
 /// Downloads the newer release, checks its signature and runs its installer, which closes
 /// this program, replaces it and starts it again.
 #[tauri::command]
 async fn install_update(app: tauri::AppHandle) -> CmdResult {
+    if rid_core::paths::is_portable() {
+        return shell::open_url(DOWNLOADS).map_err(err);
+    }
     match updater(&app)?.check().await.map_err(err)? {
         Some(update) => update.download_and_install(|_, _| {}, || {}).await.map_err(err),
         None => Ok(()),
@@ -701,6 +708,10 @@ fn save_window(window: &tauri::Window) {
 }
 
 fn main() {
+    if rid_core::paths::is_portable() {
+        // The browser engine's profile stays beside the program too. Safe: no other thread exists yet.
+        unsafe { std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", rid_core::paths::data_dir().join("webview")) };
+    }
     // A few workers, however many icons the list asks for: one thread per request would
     // mean hundreds of threads on a machine with many programs.
     let (icon_jobs, queue) = std::sync::mpsc::channel::<(String, tauri::UriSchemeResponder)>();

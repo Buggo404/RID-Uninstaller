@@ -192,7 +192,7 @@ async function installUpdate() {
 
 async function openUpdate() {
   const found = update.value;
-  if (found && (await confirmBox(t("upd.found", found.version, found.notes).replace(/\n{3,}/, "\n\n")))) installUpdate();
+  if (found && (await confirmBox(t(found.portable ? "upd.portable" : "upd.found", found.version, found.notes).replace(/\n{3,}/, "\n\n")))) installUpdate();
 }
 
 /** `manual`: the user asked, so every outcome is reported; the check at start stays silent unless there is news. */
@@ -203,7 +203,8 @@ async function checkUpdate(manual: boolean) {
     if (manual) report(e);
     return;
   }
-  if (!manual) return void (update.value && prefs.autoUpdate && installUpdate());
+  // The portable edition only opens the download page, which must not happen unasked at every start.
+  if (!manual) return void (update.value && !update.value.portable && prefs.autoUpdate && installUpdate());
   if (update.value) openUpdate();
   else notify(t("upd.latest", version.value));
 }

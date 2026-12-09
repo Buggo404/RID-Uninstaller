@@ -53,7 +53,14 @@ jobs:
         run: |
           New-Item -ItemType Directory dist | Out-Null
           $setup = Get-ChildItem client/target/release/bundle/nsis/*-setup.exe
-          Copy-Item $setup.FullName ("dist/RID-Uninstaller-" + ($setup.Name -replace '^.*?_(\d+\.\d+\.\d+)_.*$', '$1') + "-setup.exe")
+          $version = $setup.Name -replace '^.*?_(\d+\.\d+\.\d+)_.*$', '$1'
+          Copy-Item $setup.FullName "dist/RID-Uninstaller-$version-setup.exe"
+          # The portable edition: the same two programs and the marker that keeps their data beside them.
+          New-Item -ItemType Directory portable | Out-Null
+          Copy-Item client/target/release/rid-app.exe "portable/Rid Uninstaller.exe"
+          Copy-Item client/target/release/rid.exe portable/
+          New-Item -ItemType File portable/portable | Out-Null
+          Compress-Archive portable/* "dist/RID-Uninstaller-$version-portable.zip"
           Get-FileHash dist/* -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content dist/SHA256SUMS.txt
 
       # What makes the installer acceptable to clients as an update. Skipped where the key is not

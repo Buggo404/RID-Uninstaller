@@ -86,7 +86,7 @@ export const api = {
   appVersion: () => invoke<string>("app_version"),
   clipboardText: () => invoke<string>("clipboard_text"),
   aiAsk: (question: Question, lang: string) => invoke<Answer>("ai_ask", { question, lang }),
-  checkUpdate: () => invoke<{ version: string; notes: string } | null>("check_update"),
+  checkUpdate: () => invoke<{ version: string; notes: string; portable: boolean } | null>("check_update"),
   /** Does not come back when it works: the installer closes this window and starts the new version. */
   installUpdate: () => invoke<void>("install_update"),
   openRegistry: (keyPath: string) => invoke<void>("open_registry", { keyPath }),

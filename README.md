@@ -36,7 +36,10 @@ RID 的做法是**每一项残留都要说得出理由，每一次删除都能�
 
 ## 下载与安装
 
-到 [Releases](https://github.com/Buggo404/RID-Uninstaller/releases/latest) 下载 `RID-Uninstaller-<版本>-setup.exe`，支持 Windows 10 / 11（x64）。
+到 [Releases](https://github.com/Buggo404/RID-Uninstaller/releases/latest) 下载，支持 Windows 10 / 11（x64）：
+
+- `RID-Uninstaller-<版本>-setup.exe`：安装包，带自动更新和右键菜单。
+- `RID-Uninstaller-<版本>-portable.zip`：便携版，解压即用，设置、隔离区和追踪记录都放在程序旁边的 `data` 文件夹，不往用户目录写东西。更新时下载新压缩包解压覆盖。需要系统带有 WebView2（Windows 11 自带，Windows 10 一般已随 Edge 装好）。
 
 - **安装包还没有代码签名**，首次运行时 Windows SmartScreen 会提示“未知发布者”，点“更多信息 → 仍要运行”。介意的话可以对照同一页的 `SHA256SUMS.txt` 校验文件，或者[自己构建](#构建)。
 - 安装包由 [GitHub Actions](https://github.com/Buggo404/RID-Uninstaller/actions) 从本仓库的代码直接编译，过程公开可查。
@@ -175,7 +178,7 @@ server/               规则库、更新、管理后台
 
 RID Uninstaller removes Windows programs completely, and lets you take it back. It runs the program's own uninstaller, then finds what was left behind (folders, registry keys, services, shortcuts) and removes it. Open source (MIT), free, no ads. Written in Rust with a Tauri interface.
 
-**[Download the latest release](https://github.com/Buggo404/RID-Uninstaller/releases/latest)** for Windows 10 / 11 x64. The installer is not code-signed yet, so SmartScreen shows "unknown publisher"; it is built from this repository by GitHub Actions and comes with `SHA256SUMS.txt`.
+**[Download the latest release](https://github.com/Buggo404/RID-Uninstaller/releases/latest)** for Windows 10 / 11 x64: the installer, or `-portable.zip`, which runs from any folder and keeps all its data beside itself. The installer is not code-signed yet, so SmartScreen shows "unknown publisher"; it is built from this repository by GitHub Actions and comes with `SHA256SUMS.txt`.
 
 - **Every leftover has a reason.** Each item shows the evidence it was found by (install location, shortcut target, publisher and name, an install trace). Items found by a similar name alone are not selected by default.
 - **Guardrails.** The Windows folder, the Program Files root, your documents and other installed programs' folders are refused no matter what a scan says.

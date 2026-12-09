@@ -17,6 +17,11 @@ pub fn data_dir() -> PathBuf {
     PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Rid Uninstaller")
 }
 
+/// The portable edition: a file named `portable` sits beside the executable.
+pub fn is_portable() -> bool {
+    data_dir().file_name().is_some_and(|n| n == "data")
+}
+
 /// Removes everyone but administrators and the system from the writers of `dir`.
 ///
 /// Rid runs elevated and later acts on what it finds in its own folders (it restores files,
