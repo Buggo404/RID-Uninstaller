@@ -150,6 +150,7 @@ const menus = computed<{ label: string; items: MenuItem[] }[]>(() => [
           { label: "English", checked: prefs.lang === "en", run: () => (prefs.lang = "en") },
           { label: "Español", checked: prefs.lang === "es", run: () => (prefs.lang = "es") },
           { label: "Português (Brasil)", checked: prefs.lang === "pt", run: () => (prefs.lang = "pt") },
+          { label: "Русский", checked: prefs.lang === "ru", run: () => (prefs.lang = "ru") },
         ],
       },
     ],
