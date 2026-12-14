@@ -1,6 +1,7 @@
 //! Questions about programs, startup entries and leftovers: a provider of the user's own answers
 //! when one is set up, the project's server otherwise.
 
+use std::net::IpAddr;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -33,19 +34,51 @@ pub struct Provider {
 }
 
 impl Provider {
-    /// An address and a model make it usable; the key may stay empty, local servers need none.
-    fn usable(&self) -> bool {
+    /// Anything filled in means the user chose a provider of their own.
+    fn wanted(&self) -> bool {
+        !self.base_url.trim().is_empty() || !self.model.trim().is_empty()
+    }
+
+    /// Why it cannot be asked, if it cannot. The key may stay empty, local servers need none.
+    fn problem(&self) -> Option<&'static str> {
         let (url, model) = (self.base_url.trim(), self.model.trim());
-        !url.is_empty() && !model.is_empty() && (url.starts_with("https://") || url.starts_with("http://"))
+        if url.is_empty() || model.is_empty() {
+            return Some("the AI provider in Preferences needs both an address and a model");
+        }
+        // Over plain http the key and the facts travel unencrypted, which is only acceptable close by.
+        if url.starts_with("https://") || url.strip_prefix("http://").is_some_and(nearby) {
+            return None;
+        }
+        Some("the AI provider's address must start with https:// (http:// only for this computer or the local network)")
     }
 }
 
-/// Asks about `facts` for one `feature` (program, startup, leftover), answered in `lang` (zh, pt, es or en):
+/// Whether what follows `http://` names this computer or one on the local network.
+fn nearby(rest: &str) -> bool {
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+    match host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
+        Ok(IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unique_local(),
+        // A name without a dot is one the local network resolves; `user@host` is neither.
+        Err(_) => !host.is_empty() && !host.contains('@') && (!host.contains('.') || host.to_ascii_lowercase().ends_with(".local")),
+    }
+}
+
+/// Asks about `facts` for one `feature` (program, startup, leftover), answered in `lang` (zh, pt, es, ru or en):
 /// a provider of the user's own when one is set up, the project's server otherwise.
 pub fn ask(server: &str, provider: Option<&Provider>, feature: &str, lang: &str, facts: Map<String, Value>) -> Result<Answer, String> {
-    match provider {
-        Some(p) if p.usable() => ask_provider(p, feature, lang, facts),
-        _ => ask_server(server, feature, lang, facts),
+    match provider.filter(|p| p.wanted()) {
+        // A provider that is set up wrongly fails here. Falling back to the server would send the
+        // facts somewhere the user chose not to send them.
+        Some(p) => match p.problem() {
+            Some(problem) => Err(problem.into()),
+            None => ask_provider(p, feature, lang, facts),
+        },
+        None => ask_server(server, feature, lang, facts),
     }
 }
 
@@ -88,6 +121,8 @@ fn ask_provider(p: &Provider, feature: &str, lang: &str, facts: Map<String, Valu
         .config()
         // The model may think for a while, as long as the server lets its own.
         .timeout_global(Some(Duration::from_secs(100)))
+        // An API address has no business sending the key and the facts on to another one.
+        .max_redirects(0)
         .http_status_as_error(false)
         .build()
         .send(body)
@@ -174,6 +209,7 @@ fn language_name(lang: &str) -> String {
         "zh" => "Simplified Chinese".into(),
         "pt" => "Brazilian Portuguese".into(),
         "es" => "Spanish".into(),
+        "ru" => "Russian".into(),
         "en" => "English".into(),
         other => other.to_string(),
     }
@@ -274,9 +310,62 @@ mod tests {
 
     #[test]
     fn a_provider_needs_address_and_model() {
-        assert!(!Provider { base_url: "https://api.openai.com/v1".into(), api_key: String::new(), model: String::new() }.usable());
-        assert!(Provider { base_url: "https://api.openai.com/v1".into(), api_key: String::new(), model: "gpt-4o-mini".into() }.usable());
-        assert!(Provider { base_url: "http://127.0.0.1:1234/v1".into(), api_key: String::new(), model: "qwen".into() }.usable());
-        assert!(!Provider { base_url: "ftp://x".into(), api_key: String::new(), model: "m".into() }.usable());
+        let ok = |url: &str, model: &str| Provider { base_url: url.into(), api_key: String::new(), model: model.into() }.problem().is_none();
+        assert!(!ok("https://api.openai.com/v1", ""));
+        assert!(ok("https://api.openai.com/v1", "gpt-4o-mini"));
+        assert!(!ok("ftp://x", "m"));
+        // Plain http carries the key in the clear, so it only reaches this computer or the local network.
+        for near in ["http://127.0.0.1:1234/v1", "http://localhost:11434/v1", "http://192.168.1.20:8080/v1", "http://[::1]:1234/v1", "http://nas:11434/v1", "http://box.local/v1"] {
+            assert!(ok(near, "qwen"), "{near}");
+        }
+        for far in ["http://api.openai.com/v1", "http://8.8.8.8/v1", "http://localhost@evil.example/v1", "http://127.0.0.1.evil.example/v1", "http:///v1"] {
+            assert!(!ok(far, "m"), "{far}");
+        }
+    }
+
+    #[test]
+    fn a_provider_is_asked_the_way_openai_is() {
+        use std::io::{Read, Write};
+        // Stands in for the provider on this computer: takes one request, keeps it, answers like a chat completion.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let (mut request, mut chunk) = (Vec::new(), [0u8; 4096]);
+            loop {
+                let read = stream.read(&mut chunk).unwrap();
+                request.extend_from_slice(&chunk[..read]);
+                let text = String::from_utf8_lossy(&request).to_lowercase();
+                let Some(head) = text.find("\r\n\r\n") else { continue };
+                let length: usize = text.split("content-length:").nth(1).and_then(|rest| rest.lines().next()).and_then(|n| n.trim().parse().ok()).unwrap_or(0);
+                if read == 0 || request.len() >= head + 4 + length {
+                    break;
+                }
+            }
+            let content = r#"{"summary":"A file archiver.","verdict":"safe","confidence":"high","points":["Open source"]}"#;
+            let body = serde_json::json!({ "choices": [{ "message": { "role": "assistant", "content": content } }] }).to_string();
+            write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).unwrap();
+            String::from_utf8_lossy(&request).into_owned()
+        });
+        let provider = Provider { base_url: format!("http://127.0.0.1:{port}/v1/"), api_key: " secret ".into(), model: "qwen".into() };
+        let facts = serde_json::json!({ "name": "7-Zip" });
+        let answer = ask("https://server.invalid", Some(&provider), "program", "ru", facts.as_object().unwrap().clone()).unwrap();
+        assert_eq!((answer.summary.as_str(), answer.verdict.as_str(), answer.points.len()), ("A file archiver.", "safe", 1));
+        let request = server.join().unwrap();
+        assert!(request.starts_with("POST /v1/chat/completions HTTP/1.1"), "{request}");
+        assert!(request.to_lowercase().contains("authorization: bearer secret\r\n"), "{request}");
+        let sent: Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(sent["model"], "qwen");
+        assert_eq!(sent["messages"][1]["content"], "name: 7-Zip");
+        assert!(sent["messages"][0]["content"].as_str().unwrap().ends_with("in Russian."));
+    }
+
+    #[test]
+    fn a_half_set_up_provider_is_not_swapped_for_the_server() {
+        // The server address is one nothing answers at: reaching for it would fail differently.
+        let half = Provider { base_url: "https://api.openai.com/v1".into(), api_key: "k".into(), model: String::new() };
+        let said = ask("https://server.invalid", Some(&half), "program", "en", Map::new());
+        assert_eq!(said.err().as_deref(), half.problem());
+        assert!(!Provider::default().wanted());
     }
 }

@@ -137,10 +137,11 @@ a {
   flex: none;
   flex-direction: column;
   gap: 1px;
-  /* Wide enough for every translation to fit; narrow windows clamp it back to ellipsis. */
+  /* Wide enough for every translation to fit. A narrow window keeps the width it always had
+     and gets ellipsis instead, so the sidebar never takes the room the list needs. */
   width: max-content;
   min-width: 212px;
-  max-width: 40vw;
+  max-width: max(212px, 30vw);
   padding: 10px 8px;
   background: var(--side);
   border-right: 1px solid var(--border);
@@ -187,7 +188,8 @@ a {
 }
 
 .brand-name {
-  flex: none;
+  /* Takes the room left over, which keeps the menu button at the sidebar's right edge. */
+  flex: 1 0 auto;
 }
 
 .brand .icon-btn {
@@ -341,6 +343,10 @@ a {
 }
 
 .header h1 {
+  /* Gives way first in a narrow window, so the window buttons are never pushed out of it. */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 14px;
   font-weight: 600;
   white-space: nowrap;

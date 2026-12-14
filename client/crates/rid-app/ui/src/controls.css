@@ -514,7 +514,8 @@ input:is([type="checkbox"], [type="radio"]):disabled {
 /* A long label (e.g. Russian) sits on its own line above the select, instead of
    widening a column until the select is pushed out of the dialog. */
 .prefs-pane .form > span,
-.prefs-pane .form > .select {
+.prefs-pane .form > .select,
+.prefs-pane .form > .input {
   grid-column: 1 / -1;
 }
 
@@ -727,7 +728,7 @@ input:is([type="checkbox"], [type="radio"]):disabled {
   /* The nav is as wide as its longest category name; the pane takes the rest.
      Height is fixed too: every category and language gets the same dialog size. */
   grid-template-columns: auto minmax(0, 1fr);
-  height: clamp(340px, 56vh, 460px);
+  height: clamp(340px, 60vh, 460px);
 }
 
 .prefs-nav {

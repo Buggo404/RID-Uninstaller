@@ -346,7 +346,7 @@ const en = {
   "prefs.aiKey": "API key:",
   "prefs.aiKeyHint": "Left empty for local servers",
   "prefs.aiModel": "Model:",
-  "prefs.aiModelHint": "Say gpt-4o-mini",
+  "prefs.aiModelHint": "For example gpt-4o-mini",
   "prefs.aiHint": "Ask questions with a model of your own instead of the project's server. Your key stays on this computer.",
 };
 
@@ -1735,6 +1735,15 @@ const ru: Record<keyof typeof en, string> = {
   "col.source": "Источник",
   "ev.rule": "база правил",
   "prefs.list": "Список",
+  "prefs.ai": "ИИ",
+  "prefs.aiEnabled": "Использовать свой сервис ИИ (совместимый с OpenAI)",
+  "prefs.aiAddress": "Адрес API:",
+  "prefs.aiAddressHint": "https://api.openai.com/v1",
+  "prefs.aiKey": "Ключ API:",
+  "prefs.aiKeyHint": "Для локальных серверов оставьте пустым",
+  "prefs.aiModel": "Модель:",
+  "prefs.aiModelHint": "Например, gpt-4o-mini",
+  "prefs.aiHint": "Задавайте вопросы своей модели вместо сервера проекта. Ключ хранится только на этом компьютере.",
 };
 
 export type MsgKey = keyof typeof en;

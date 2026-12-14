@@ -57,12 +57,12 @@ RID 的做法是**每一项残留都要说得出理由，每一次删除都能�
 | **安装追踪** | 通过 RID 运行安装包，记录它创建的每一个文件和注册表项，卸载时照单清理；基于 Windows 自带的事件追踪（ETW），不装驱动 |
 | **启动项** | 注册表 Run、启动文件夹、计划任务、Store 应用的开机任务，统一查看、禁用、删除、添加 |
 | **右键菜单** | 在资源管理器里对快捷方式直接“卸载”，对安装包“安装并追踪” |
-| **AI 分析** | 右键任意程序、启动项或残留项选择“询问 AI”，根据名称、发布者和目录内容说明它是什么、做什么用 |
-| **命令行** | `rid list`、`rid scan`、`rid uninstall` 等，适合脚本和批量环境 |
+| **AI 分析** | 右键任意程序、启动项或残留项选择“询问 AI”，根据名称、发布者和目录内容说明它是什么、做什么用；也可以在首选项里填自己的 OpenAI 兼容接口，问题就直接发给它 |
+| **命令行** | `rid list`、`rid scan`、`rid uninstall` 等，适合脚本和批量环境；加 `--json` 得到结构化结果，退出码区分完成、未确认、找不到程序和部分完成（见 `rid` 的用法说明） |
 | **更新** | 把 WinGet、Scoop、Chocolatey、npm、pip、Cargo、.NET Tool、vcpkg 的可用更新集中列出，可单项或一键更新；程序列表里也能看到哪个程序有新版本 |
 | **安装方式** | 识别 MSI、Inno Setup、NSIS、WiX Burn、Squirrel 等，据此选用静默参数，安装追踪时自动填入 |
 
-界面支持简体中文、英文、巴西葡萄牙语（由 [stokeer](https://github.com/stokeer) 贡献）和西班牙语（由 [Cayetano97](https://github.com/Cayetano97) 翻译），深色、浅色跟随系统。欢迎提交其他语言的翻译：只需要在 `client/crates/rid-app/ui/src/i18n.ts` 里加一张表。
+界面支持简体中文、英文、巴西葡萄牙语（由 [stokeer](https://github.com/stokeer) 贡献）、西班牙语（由 [Cayetano97](https://github.com/Cayetano97) 翻译）和俄语（由 [Yamenko](https://github.com/Yamenko) 翻译），深色、浅色跟随系统。欢迎提交其他语言的翻译：只需要在 `client/crates/rid-app/ui/src/i18n.ts` 里加一张表。
 
 ## 为什么不会误删
 
@@ -83,7 +83,7 @@ RID 的做法是**每一项残留都要说得出理由，每一次删除都能�
 | --- | --- |
 | 扫描某个程序的残留 | 该程序的名称，用来查询它的残留规则 |
 | 检查更新 | 不带任何信息，只取回最新版本的说明 |
-| 你主动点“询问 AI” | 被询问那一项的登记信息（名称、版本、发布者、安装路径、卸载命令等）和它目录里的文件名（最多 40 个）；路径中的用户名在发出前会被替换掉 |
+| 你主动点“询问 AI” | 被询问那一项的登记信息（名称、版本、发布者、安装路径、卸载命令等）和它目录里的文件名（最多 40 个）；路径中的用户名在发出前会被替换掉。在首选项里填了自己的 AI 服务时，这些内容改为发给你填的那个地址，不再发给本项目的服务器 |
 
 没有账号，没有统计，没有遥测；服务器只有网站都有的访问日志。服务端同样在本仓库里，可以[自己部署](#服务端)，编译时用 `RID_SERVER` 指向它。
 
@@ -184,11 +184,11 @@ RID Uninstaller removes Windows programs completely, and lets you take it back. 
 - **Guardrails.** The Windows folder, the Program Files root, your documents and other installed programs' folders are refused no matter what a scan says.
 - **Everything can be undone.** Removed files and registry keys go to a quarantine and can be restored as a whole.
 - **Install tracing without a driver.** Run a setup program through RID and it records every file and registry key the setup creates, using Windows' own event tracing (ETW).
-- **Also:** force removal for broken uninstallers, batch and silent uninstall, Store apps, packages from Steam, Scoop and Chocolatey, a startup manager, an Explorer context menu, a command-line tool, and an optional "Ask AI" about any program or leftover.
+- **Also:** force removal for broken uninstallers, batch and silent uninstall, Store apps, packages from Steam, Scoop and Chocolatey, a startup manager, an Explorer context menu, a command-line tool (`--json` output, exit codes that tell done, not confirmed, not found and partly done apart), and an optional "Ask AI" about any program or leftover, answered by this project's server or by an OpenAI-compatible provider of your own.
 - **Updates in one place.** WinGet, Scoop, Chocolatey, npm, pip, Cargo, .NET Tool and vcpkg are checked side by side; install one or all, and the program list marks the programs that have a newer version.
 - **Installer detection.** MSI, Inno Setup, NSIS, WiX Burn and Squirrel are recognised, which is how the silent switches are chosen and how the install-and-trace dialog fills its arguments.
 - **Credits.** The idea of checking every package manager in one place follows [UniGetUI](https://github.com/Devolutions/UniGetUI) (MIT). None of its code is used: the output parsing and command building live in `updates.rs`, written in Rust for this project.
 
-**Privacy.** The program goes online in three cases only: looking up leftover rules for a program you are scanning (sends its name), checking for updates, and when you choose "Ask AI" (sends that item's listed details such as name, version, publisher, install path and uninstall command, plus up to 40 file names from its folder, with your user name removed from paths). No account, no analytics, no telemetry. The server is in this repository too and can be self-hosted.
+**Privacy.** The program goes online in three cases only: looking up leftover rules for a program you are scanning (sends its name), checking for updates, and when you choose "Ask AI" (sends that item's listed details such as name, version, publisher, install path and uninstall command, plus up to 40 file names from its folder, with your user name removed from paths). If you enter an AI provider of your own in Preferences, those details go to the address you entered instead of this project's server; the key is kept in the preferences file on your computer. No account, no analytics, no telemetry. The server is in this repository too and can be self-hosted.
 
-The interface is in English, Simplified Chinese, Brazilian Portuguese (contributed by [stokeer](https://github.com/stokeer)) and Spanish (translated by [Cayetano97](https://github.com/Cayetano97)), and follows the system's light or dark theme. Translations are welcome: a language is one more table in `client/crates/rid-app/ui/src/i18n.ts`. Build it with `client\scripts\build.ps1`.
+The interface is in English, Simplified Chinese, Brazilian Portuguese (contributed by [stokeer](https://github.com/stokeer)), Spanish (translated by [Cayetano97](https://github.com/Cayetano97)) and Russian (translated by [Yamenko](https://github.com/Yamenko)), and follows the system's light or dark theme. Translations are welcome: a language is one more table in `client/crates/rid-app/ui/src/i18n.ts`. Build it with `client\scripts\build.ps1`.
