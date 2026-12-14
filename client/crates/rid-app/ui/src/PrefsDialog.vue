@@ -10,8 +10,25 @@ const emit = defineEmits<{ close: [] }>();
 const dialog = ref<HTMLDialogElement>();
 const contextMenu = ref(false);
 
+/** The provider is used once its address and model are filled in; unchecking clears them, key included. */
+const aiWanted = ref(Boolean(prefs.ai.baseUrl.trim() || prefs.ai.model.trim()));
+const aiEnabled = computed({
+  get: () => aiWanted.value,
+  set: (on: boolean) => {
+    aiWanted.value = on;
+    if (!on) {
+      prefs.ai.baseUrl = "";
+      prefs.ai.apiKey = "";
+      prefs.ai.model = "";
+    }
+  },
+});
+const aiAddress = computed({ get: () => prefs.ai.baseUrl, set: (value: string) => (prefs.ai.baseUrl = value) });
+const aiKey = computed({ get: () => prefs.ai.apiKey, set: (value: string) => (prefs.ai.apiKey = value) });
+const aiModel = computed({ get: () => prefs.ai.model, set: (value: string) => (prefs.ai.model = value) });
+
 // A new group of settings is one more entry here and one more block in the template.
-const categories = ["interface", "list", "uninstaller", "update"] as const;
+const categories = ["interface", "list", "uninstaller", "update", "ai"] as const;
 const category = ref<(typeof categories)[number]>("interface");
 
 function toggleContextMenu() {
@@ -97,7 +114,7 @@ onMounted(() => {
           <label class="check"><input v-model="prefs.autoUpdate" type="checkbox" :disabled="!prefs.checkUpdates" /> {{ t("prefs.autoUpdate") }}</label>
         </template>
 
-        <template v-else>
+        <template v-else-if="category === 'uninstaller'">
           <label class="check"><input v-model="prefs.confirmUninstall" type="checkbox" /> {{ t("prefs.confirmUninstall") }}</label>
           <label class="check"><input v-model="prefs.quietUninstall" type="checkbox" /> {{ t("prefs.quietUninstall") }}</label>
           <div class="form">
@@ -107,6 +124,19 @@ onMounted(() => {
             <RSelect v-model="prefs.quarantine" :options="retention" :disabled="prefs.permanentDelete" />
           </div>
           <label class="check"><input v-model="prefs.permanentDelete" type="checkbox" /> {{ t("prefs.permanentDelete") }}</label>
+        </template>
+
+        <template v-else-if="category === 'ai'">
+          <p class="note">{{ t("prefs.aiHint") }}</p>
+          <label class="check"><input v-model="aiEnabled" type="checkbox" /> {{ t("prefs.aiEnabled") }}</label>
+          <div class="form" :style="aiEnabled ? undefined : { visibility: 'hidden' }">
+            <span>{{ t("prefs.aiAddress") }}</span>
+            <input v-model="aiAddress" class="input" type="url" spellcheck="false" :placeholder="t('prefs.aiAddressHint')" />
+            <span>{{ t("prefs.aiKey") }}</span>
+            <input v-model="aiKey" class="input" type="password" autocomplete="off" :placeholder="t('prefs.aiKeyHint')" />
+            <span>{{ t("prefs.aiModel") }}</span>
+            <input v-model="aiModel" class="input" type="text" spellcheck="false" :placeholder="t('prefs.aiModelHint')" />
+          </div>
         </template>
 
         <span class="spacer"></span>

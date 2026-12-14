@@ -339,6 +339,15 @@ const en = {
   "col.source": "Source",
   "ev.rule": "rules database",
   "prefs.list": "List",
+  "prefs.ai": "AI",
+  "prefs.aiEnabled": "Use my own AI provider (OpenAI-compatible)",
+  "prefs.aiAddress": "API address:",
+  "prefs.aiAddressHint": "https://api.openai.com/v1",
+  "prefs.aiKey": "API key:",
+  "prefs.aiKeyHint": "Left empty for local servers",
+  "prefs.aiModel": "Model:",
+  "prefs.aiModelHint": "Say gpt-4o-mini",
+  "prefs.aiHint": "Ask questions with a model of your own instead of the project's server. Your key stays on this computer.",
 };
 
 const zh: Record<keyof typeof en, string> = {
@@ -679,6 +688,15 @@ const zh: Record<keyof typeof en, string> = {
   "col.source": "来源",
   "ev.rule": "规则库",
   "prefs.list": "列表",
+  "prefs.ai": "AI",
+  "prefs.aiEnabled": "使用自己的 AI 服务（OpenAI 兼容）",
+  "prefs.aiAddress": "接口地址：",
+  "prefs.aiAddressHint": "https://api.openai.com/v1",
+  "prefs.aiKey": "密钥：",
+  "prefs.aiKeyHint": "本地服务可留空",
+  "prefs.aiModel": "模型：",
+  "prefs.aiModelHint": "如 gpt-4o-mini",
+  "prefs.aiHint": "用你自己的模型提问，代替项目服务器。密钥只保存在这台电脑上。",
 };
 
 const pt: Record<keyof typeof en, string> = {
@@ -1019,6 +1037,15 @@ const pt: Record<keyof typeof en, string> = {
   "col.source": "Origem",
   "ev.rule": "base de regras",
   "prefs.list": "Lista",
+  "prefs.ai": "IA",
+  "prefs.aiEnabled": "Usar meu próprio serviço de IA (compatível com OpenAI)",
+  "prefs.aiAddress": "Endereço da API:",
+  "prefs.aiAddressHint": "https://api.openai.com/v1",
+  "prefs.aiKey": "Chave da API:",
+  "prefs.aiKeyHint": "Deixe vazio para servidores locais",
+  "prefs.aiModel": "Modelo:",
+  "prefs.aiModelHint": "Por exemplo gpt-4o-mini",
+  "prefs.aiHint": "Pergunte com um modelo seu em vez do servidor do projeto. Sua chave fica apenas neste computador.",
 };
 
 const es: Record<keyof typeof en, string> = {
@@ -1359,6 +1386,15 @@ const es: Record<keyof typeof en, string> = {
   "col.source": "Origen",
   "ev.rule": "base de datos de reglas",
   "prefs.list": "Lista",
+  "prefs.ai": "IA",
+  "prefs.aiEnabled": "Usar mi propio servicio de IA (compatible con OpenAI)",
+  "prefs.aiAddress": "Dirección de la API:",
+  "prefs.aiAddressHint": "https://api.openai.com/v1",
+  "prefs.aiKey": "Clave de la API:",
+  "prefs.aiKeyHint": "Déjelo vacío para servidores locales",
+  "prefs.aiModel": "Modelo:",
+  "prefs.aiModelHint": "Por ejemplo gpt-4o-mini",
+  "prefs.aiHint": "Pregunte con un modelo suyo en lugar del servidor del proyecto. Su clave queda solo en este equipo.",
 };
 
 const ru: Record<keyof typeof en, string> = {

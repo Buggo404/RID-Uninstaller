@@ -29,6 +29,8 @@ const defaults = {
   recentInToolbar: true,
   wizard: "ask" as "ask" | "auto" | "off",
   sort: { key: "name" as SortKey, desc: false },
+  /** The model provider of the user's own; a full set takes the AI questions away from the project's server. */
+  ai: { baseUrl: "", apiKey: "", model: "" } as { baseUrl: string; apiKey: string; model: string },
 };
 
 export type Prefs = typeof defaults;

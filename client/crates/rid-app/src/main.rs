@@ -276,7 +276,10 @@ fn ai_ask(state: State, question: Question, lang: String) -> CmdResult<ai::Answe
             ("leftover", facts::leftover(&name, &item, kind, evidence, *size_kb, *documents))
         }
     };
-    ai::ask(rid_core::SERVER, feature, &lang, facts)
+    // A provider of the user's own, saved with the other preferences, takes the question away from the server.
+    let ai = load_prefs().get("ai").cloned().unwrap_or(Value::Null);
+    let provider = serde_json::from_value::<ai::Provider>(ai).ok().filter(|p| !p.base_url.is_empty() && !p.model.is_empty());
+    ai::ask(rid_core::SERVER, provider.as_ref(), feature, &lang, facts)
 }
 
 #[tauri::command]
