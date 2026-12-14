@@ -31,6 +31,9 @@ options:
   --all       also remove leftovers Rid is less sure about (shown as [ ] by scan)
   --dry-run   show what would be done and stop
   --yes       do not ask for confirmation
+  --only <file>  uninstall, force-remove: of the leftovers, remove only those listed in <file>, a copy
+              of what `rid scan <name> --json` printed with the unwanted items deleted. The scan is
+              run again; an item it no longer finds is skipped, whatever the file says
   --json      print the result as one JSON document; progress and questions go to the error stream
 
 <name> is a program name as shown by `rid list`, or a unique part of it.
@@ -78,12 +81,29 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (flags, words): (Vec<&str>, Vec<&str>) = args.iter().map(String::as_str).partition(|a| a.starts_with("--"));
     let has = |flag: &str| flags.contains(&flag);
-    let known = ["--json", "--csv", "--quiet", "--no-clean", "--all", "--dry-run", "--yes", "--msi", "--rules"];
+    let known = ["--json", "--csv", "--quiet", "--no-clean", "--all", "--dry-run", "--yes", "--msi", "--rules", "--only"];
     if let Some(bad) = flags.iter().find(|f| !known.contains(f)) {
         eprintln!("unknown option {bad}\n\n{USAGE}");
         return ExitCode::from(2);
     }
-    let opts = Options { all: has("--all"), dry_run: has("--dry-run"), yes: has("--yes"), json: has("--json") };
+    // With --only the last word is its file. Anything else it is given with is refused: it must not
+    // quietly become "remove everything the scan is sure of", and --all would say the opposite.
+    let (words, file) = match words.split_last() {
+        _ if !has("--only") => (&words[..], None),
+        Some((file, rest)) if !has("--all") && matches!(rest, ["uninstall" | "force-remove", _]) => (rest, Some(*file)),
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let only = match file.map(reviewed).transpose() {
+        Ok(only) => only,
+        Err(failure) => {
+            eprintln!("error: {}", failure.message);
+            return ExitCode::from(failure.code);
+        }
+    };
+    let opts = Options { all: has("--all"), dry_run: has("--dry-run"), yes: has("--yes"), json: has("--json"), only };
     let result = match words[..] {
         ["list"] => list(opts.json, has("--csv")),
         ["scan", name] => scan_one(name, opts.json, None),
@@ -129,6 +149,38 @@ struct Options {
     dry_run: bool,
     yes: bool,
     json: bool,
+    /// The leftovers a person or a script approved. It can only narrow what a scan offers.
+    only: Option<Vec<Target>>,
+}
+
+/// The items listed in `file`, which holds what `rid scan --json` printed, less whatever was deleted from it.
+fn reviewed(file: &str) -> Result<Vec<Target>, Failure> {
+    #[derive(serde::Deserialize)]
+    struct Item {
+        target: Target,
+    }
+    let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
+    // Windows PowerShell's `>` writes UTF-16.
+    let text = match bytes.strip_prefix(&[0xFF, 0xFE]) {
+        Some(wide) => String::from_utf16_lossy(&wide.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()),
+        None => String::from_utf8_lossy(&bytes).into_owned(),
+    };
+    let items: Vec<Item> = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("{file} is not a list as `rid scan --json` prints it: {e}"))?;
+    Ok(items.into_iter().map(|item| item.target).collect())
+}
+
+/// Whether a found item is to be removed: with a reviewed list, only if the list names it; otherwise if the scan is sure of it.
+fn chosen(found: &Leftover, opts: &Options) -> bool {
+    match &opts.only {
+        Some(list) => list.contains(&found.target),
+        None => found.certain || opts.all,
+    }
+}
+
+/// The listed items the scan does not offer. They are never removed: a list can drop items from a
+/// scan, it cannot add a path of its own choosing to it.
+fn not_offered<'a>(found: &[Leftover], opts: &'a Options) -> Vec<&'a Target> {
+    opts.only.iter().flatten().filter(|listed| !found.iter().any(|f| &f.target == *listed)).collect()
 }
 
 fn print_json(value: &impl serde::Serialize) {
@@ -210,9 +262,9 @@ fn describe(target: &Target) -> String {
     }
 }
 
-fn print_leftovers(found: &[Leftover], all: bool, json: bool) {
+fn print_leftovers(found: &[Leftover], marked: impl Fn(&Leftover) -> bool, json: bool) {
     for l in found {
-        let mark = if l.certain || all { 'x' } else { ' ' };
+        let mark = if marked(l) { 'x' } else { ' ' };
         say!(json, "  [{mark}] {}  ({:?}, {} KB)", describe(&l.target), l.evidence, l.size_kb);
     }
 }
@@ -235,7 +287,7 @@ fn scan_one(name: &str, json: bool, rules_server: Option<&str>) -> Result<(), Fa
         print_json(&found);
     } else {
         println!("{} ({})", app.name, app.id);
-        print_leftovers(&found, false, false);
+        print_leftovers(&found, |l| l.certain, false);
     }
     Ok(())
 }
@@ -284,15 +336,22 @@ fn remove(app: &App, targets: &[Target], opts: &Options, out: &mut Map<String, V
 fn clean(app: &App, installed: &[App], opts: &Options, out: &mut Map<String, Value>) -> Result<(), Failure> {
     let found = scan::scan(app, installed, &Roots::from_system());
     out.insert("leftovers".into(), json!(found));
+    if opts.only.is_some() {
+        let skipped = not_offered(&found, opts);
+        for target in &skipped {
+            say!(opts.json, "  skipped, the scan does not offer it: {}", describe(target));
+        }
+        out.insert("skipped".into(), json!(skipped));
+    }
     if found.is_empty() {
         say!(opts.json, "no leftovers found");
         return Ok(());
     }
-    print_leftovers(&found, opts.all, opts.json);
+    print_leftovers(&found, |l| chosen(l, opts), opts.json);
     if opts.dry_run {
         return Ok(());
     }
-    let targets: Vec<Target> = found.into_iter().filter(|l| l.certain || opts.all).map(|l| l.target).collect();
+    let targets: Vec<Target> = found.into_iter().filter(|l| chosen(l, opts)).map(|l| l.target).collect();
     if targets.is_empty() {
         return Ok(());
     }
@@ -465,7 +524,7 @@ mod tests {
         assert_eq!(Failure::from(String::from("the uninstaller could not be started")).code, 1);
         assert_eq!(find(&[], "nothing").err().map(|f| f.code), Some(NOT_FOUND));
         assert_eq!(partly(String::from("2 items could not be removed")).code, PARTLY);
-        let yes = Options { all: false, dry_run: false, yes: true, json: true };
+        let yes = Options { all: false, dry_run: false, yes: true, json: true, only: None };
         assert!(confirm("Uninstall?", &yes).is_ok());
         // What a command got done reaches the caller with the failure, not instead of it.
         let stopped = reported(&Options { json: false, ..yes }, |out| {
@@ -473,5 +532,31 @@ mod tests {
             Err(Failure { code: DECLINED, message: String::new() })
         });
         assert_eq!(stopped.err().map(|f| f.code), Some(DECLINED));
+    }
+
+    #[test]
+    fn a_reviewed_list_only_narrows_what_the_scan_offers() {
+        use rid_core::scan::Evidence;
+        let dir = |path: &str| Target::Dir { path: path.into() };
+        let found = |path: &str, certain: bool| Leftover { target: dir(path), evidence: Evidence::NameMatch, certain, size_kb: 0, documents: 0 };
+        let scan = [found(r"C:\Program Files\App", true), found(r"C:\ProgramData\App", true), found(r"C:\Users\me\AppData\Roaming\App", false)];
+
+        // As the scan printed it, one item deleted by the reviewer, one path added that no scan offered.
+        let file = std::env::temp_dir().join(format!("rid-reviewed-{}.json", std::process::id()));
+        let text = r#"[{"target":{"kind":"dir","path":"C:\\Program Files\\App"},"evidence":"name_match","certain":true,"size_kb":3,"documents":0},
+            {"target":{"kind":"dir","path":"C:\\Users\\me\\AppData\\Roaming\\App"},"evidence":"name_match","certain":false,"size_kb":0,"documents":0},
+            {"target":{"kind":"dir","path":"C:\\Users\\me\\Documents"}}]"#;
+        // Once as Windows PowerShell's `>` writes it, once as everything else does.
+        let wide: Vec<u8> = [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        for bytes in [wide, text.as_bytes().to_vec()] {
+            std::fs::write(&file, bytes).unwrap();
+            let opts = Options { all: false, dry_run: false, yes: true, json: false, only: Some(reviewed(file.to_str().unwrap()).ok().unwrap()) };
+            let removed: Vec<&Target> = scan.iter().filter(|l| chosen(l, &opts)).map(|l| &l.target).collect();
+            // The uncertain item is in because the reviewer kept it; the certain one they deleted is out.
+            assert_eq!(removed, [&dir(r"C:\Program Files\App"), &dir(r"C:\Users\me\AppData\Roaming\App")]);
+            assert_eq!(not_offered(&scan, &opts), [&dir(r"C:\Users\me\Documents")]);
+        }
+        std::fs::remove_file(&file).unwrap();
+        assert!(reviewed(file.to_str().unwrap()).is_err());
     }
 }

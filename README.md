@@ -58,7 +58,7 @@ RID 的做法是**每一项残留都要说得出理由，每一次删除都能�
 | **启动项** | 注册表 Run、启动文件夹、计划任务、Store 应用的开机任务，统一查看、禁用、删除、添加 |
 | **右键菜单** | 在资源管理器里对快捷方式直接“卸载”，对安装包“安装并追踪” |
 | **AI 分析** | 右键任意程序、启动项或残留项选择“询问 AI”，根据名称、发布者和目录内容说明它是什么、做什么用；也可以在首选项里填自己的 OpenAI 兼容接口，问题就直接发给它 |
-| **命令行** | `rid list`、`rid scan`、`rid uninstall` 等，适合脚本和批量环境；加 `--json` 得到结构化结果，退出码区分完成、未确认、找不到程序和部分完成（见 `rid` 的用法说明） |
+| **命令行** | `rid list`、`rid scan`、`rid uninstall` 等，适合脚本和批量环境；加 `--json` 得到结构化结果，退出码区分完成、未确认、找不到程序和部分完成；`--only <文件>` 只删除审核过的那几项（见 `rid` 的用法说明） |
 | **更新** | 把 WinGet、Scoop、Chocolatey、npm、pip、Cargo、.NET Tool、vcpkg 的可用更新集中列出，可单项或一键更新；程序列表里也能看到哪个程序有新版本 |
 | **安装方式** | 识别 MSI、Inno Setup、NSIS、WiX Burn、Squirrel 等，据此选用静默参数，安装追踪时自动填入 |
 
@@ -184,7 +184,7 @@ RID Uninstaller removes Windows programs completely, and lets you take it back. 
 - **Guardrails.** The Windows folder, the Program Files root, your documents and other installed programs' folders are refused no matter what a scan says.
 - **Everything can be undone.** Removed files and registry keys go to a quarantine and can be restored as a whole.
 - **Install tracing without a driver.** Run a setup program through RID and it records every file and registry key the setup creates, using Windows' own event tracing (ETW).
-- **Also:** force removal for broken uninstallers, batch and silent uninstall, Store apps, packages from Steam, Scoop and Chocolatey, a startup manager, an Explorer context menu, a command-line tool (`--json` output, exit codes that tell done, not confirmed, not found and partly done apart), and an optional "Ask AI" about any program or leftover, answered by this project's server or by an OpenAI-compatible provider of your own.
+- **Also:** force removal for broken uninstallers, batch and silent uninstall, Store apps, packages from Steam, Scoop and Chocolatey, a startup manager, an Explorer context menu, a command-line tool (`--json` output, exit codes that tell done, not confirmed, not found and partly done apart, and `--only <file>` to remove just the items of a scan that were reviewed), and an optional "Ask AI" about any program or leftover, answered by this project's server or by an OpenAI-compatible provider of your own.
 - **Updates in one place.** WinGet, Scoop, Chocolatey, npm, pip, Cargo, .NET Tool and vcpkg are checked side by side; install one or all, and the program list marks the programs that have a newer version.
 - **Installer detection.** MSI, Inno Setup, NSIS, WiX Burn and Squirrel are recognised, which is how the silent switches are chosen and how the install-and-trace dialog fills its arguments.
 - **Credits.** The idea of checking every package manager in one place follows [UniGetUI](https://github.com/Devolutions/UniGetUI) (MIT). None of its code is used: the output parsing and command building live in `updates.rs`, written in Rust for this project.
