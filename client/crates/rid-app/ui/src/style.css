@@ -1,5 +1,6 @@
 :root {
   color-scheme: light;
+  interpolate-size: allow-keywords;
   --bg: #fcfcfd;
   --side: #f4f5f7;
   --surface: #ffffff;
@@ -129,14 +130,17 @@ a {
   height: 100%;
 }
 
-/* Collapsing only narrows the sidebar. Everything inside has a fixed width and position,
-   so labels are clipped and faded where they stand instead of reflowing. */
+/* Collapsing only narrows the sidebar. Labels stay anchored to their left edge,
+   so they are clipped and faded where they stand instead of reflowing. */
 .sidebar {
   display: flex;
   flex: none;
   flex-direction: column;
   gap: 1px;
-  width: 212px;
+  /* Wide enough for every translation to fit; narrow windows clamp it back to ellipsis. */
+  width: max-content;
+  min-width: 212px;
+  max-width: 40vw;
   padding: 10px 8px;
   background: var(--side);
   border-right: 1px solid var(--border);
@@ -146,6 +150,8 @@ a {
 
 .sidebar.collapsed {
   width: 48px;
+  min-width: 0;
+  max-width: none;
 }
 
 .brand {
@@ -182,7 +188,6 @@ a {
 
 .brand-name {
   flex: none;
-  width: 121px;
 }
 
 .brand .icon-btn {
@@ -223,45 +228,20 @@ a {
     color 0.15s var(--ease);
 }
 
-/* Two entries side by side; collapsed, the second slides up above the first. Both are placed
-   by transform, so the move is animated and nothing reflows. */
+/* Two entries side by side; collapsed, they stack into a single icon column. */
 .nav-pair {
-  position: relative;
+  display: flex;
   flex: none;
-  height: 28px;
-  transition: height 0.3s var(--ease);
-}
-
-.nav-pair .nav {
-  position: absolute;
-  left: 0;
-  bottom: 0;
-  width: 97px;
-  transition:
-    background-color 0.15s var(--ease),
-    color 0.15s var(--ease),
-    width 0.3s var(--ease),
-    transform 0.3s var(--ease);
-}
-
-.nav-pair .nav + .nav {
-  transform: translateX(98px);
-}
-
-.nav-pair .nav-text {
-  width: auto;
+  gap: 9px;
 }
 
 .sidebar.collapsed .nav-pair {
-  height: 57px;
+  flex-direction: column;
+  gap: 1px;
 }
 
 .sidebar.collapsed .nav-pair .nav {
   width: 31px;
-}
-
-.sidebar.collapsed .nav-pair .nav + .nav {
-  transform: translateY(-29px);
 }
 
 .nav svg.solid {
@@ -270,8 +250,9 @@ a {
 }
 
 .nav-text {
-  flex: none;
-  width: 118px;
+  /* Shrinkable, so a narrow window gets ellipsis instead of a clipped label. */
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }

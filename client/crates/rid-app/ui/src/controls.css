@@ -181,6 +181,15 @@ input:is([type="checkbox"], [type="radio"]):disabled {
   min-height: 26px;
 }
 
+/* Long translated labels wrap inside the pane instead of stretching it. */
+.prefs-pane .check {
+  align-items: flex-start;
+}
+
+.prefs-pane .check > input {
+  margin-top: 5px;
+}
+
 /* Select */
 
 .select {
@@ -206,6 +215,13 @@ input:is([type="checkbox"], [type="radio"]):disabled {
 
 .select-trigger:hover:not(:disabled) {
   border-color: var(--faint);
+}
+
+.select-trigger > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .select.open .select-trigger {
@@ -495,6 +511,18 @@ input:is([type="checkbox"], [type="radio"]):disabled {
   color: var(--text);
 }
 
+/* A long label (e.g. Russian) sits on its own line above the select, instead of
+   widening a column until the select is pushed out of the dialog. */
+.prefs-pane .form > span,
+.prefs-pane .form > .select {
+  grid-column: 1 / -1;
+}
+
+.prefs-pane .form > span {
+  align-self: end;
+  padding-bottom: 2px;
+}
+
 .with-button {
   display: flex;
   gap: 6px;
@@ -688,14 +716,18 @@ input:is([type="checkbox"], [type="radio"]):disabled {
 /* Preferences: categories on the left, the chosen one's settings on the right */
 
 .dialog.prefs {
-  width: min(580px, 92vw);
+  /* Size is fixed once: sections are shown/hidden, so the dialog never resizes when
+     switching categories or languages — no jumping. */
+  width: min(600px, 92vw);
   padding: 0;
 }
 
 .prefs-body {
   display: grid;
-  grid-template-columns: 156px 1fr;
-  min-height: 330px;
+  /* The nav is as wide as its longest category name; the pane takes the rest.
+     Height is fixed too: every category and language gets the same dialog size. */
+  grid-template-columns: auto minmax(0, 1fr);
+  height: clamp(340px, 56vh, 460px);
 }
 
 .prefs-nav {
@@ -708,8 +740,13 @@ input:is([type="checkbox"], [type="radio"]):disabled {
   background: var(--side);
 }
 
+.prefs-nav .nav {
+  align-self: stretch;
+}
+
 .prefs-nav h2 {
   padding: 0 8px;
+  white-space: nowrap;
 }
 
 .prefs-pane {
@@ -718,6 +755,7 @@ input:is([type="checkbox"], [type="radio"]):disabled {
   gap: 4px;
   min-width: 0;
   padding: 20px;
+  overflow-y: auto;
 }
 
 /* AI answers */

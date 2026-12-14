@@ -25,6 +25,7 @@ const languages = computed(() => [
   { value: "en" as const, label: "English" },
   { value: "es" as const, label: "Español" },
   { value: "pt" as const, label: "Português (Brasil)" },
+  { value: "ru" as const, label: "Русский" },
 ]);
 const themes = computed(() => [
   { value: "auto" as const, label: t("prefs.schemeAuto") },
