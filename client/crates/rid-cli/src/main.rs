@@ -6,6 +6,7 @@ use rid_core::inventory::{self, App};
 use rid_core::safety::Roots;
 use rid_core::scan::{self, Leftover, Target};
 use rid_core::{ops, uninstall};
+use serde_json::{Map, Value, json};
 
 const USAGE: &str = "usage:
   rid list [--json | --csv]        installed programs
@@ -14,14 +15,14 @@ const USAGE: &str = "usage:
   rid uninstall <name> [options]   run the program's uninstaller, then remove leftovers
   rid force-remove <name> [options]  remove files and registry items without the uninstaller
   rid remove-entry <name> [options]  remove only the entry from the installed-programs list
-  rid history                      removals that can still be undone
-  rid startup                      programs that start with Windows
+  rid history [--json]             removals that can still be undone
+  rid startup [--json]             programs that start with Windows
   rid update [--json]              packages a package manager can update
   rid update --all                 install every one of those updates
   rid trace '<command line>' [--msi]  run a setup program and record what it changes (as administrator)
   rid context-menu on|off          add or remove Rid's entries in Explorer's right-click menu
-  rid restore <batch>              undo a removal
-  rid purge <batch>                delete a removal from quarantine for good
+  rid restore <batch> [--json]     undo a removal
+  rid purge <batch> [--json]       delete a removal from quarantine for good
   rid key <program name>           the key a program's leftover rules are filed under on the server
 
 options:
@@ -30,10 +31,48 @@ options:
   --all       also remove leftovers Rid is less sure about (shown as [ ] by scan)
   --dry-run   show what would be done and stop
   --yes       do not ask for confirmation
+  --json      print the result as one JSON document; progress and questions go to the error stream
 
-<name> is a program name as shown by `rid list`, or a unique part of it.";
+<name> is a program name as shown by `rid list`, or a unique part of it.
 
-type Failure = String;
+exit codes:
+  0  done
+  1  failed
+  2  the command line is wrong
+  3  not confirmed: a question was not answered with y, so what it asked about was not done
+  4  no installed program matches <name>, or more than one does
+  5  partly done: some items could not be removed, restored or updated";
+
+/// A question was not answered with yes.
+const DECLINED: u8 = 3;
+/// The name given matches no installed program, or several.
+const NOT_FOUND: u8 = 4;
+/// The command ran, and some of the items it worked through went wrong.
+const PARTLY: u8 = 5;
+
+/// Why a command did not finish. The exit code tells a script which kind of reason it is.
+struct Failure {
+    code: u8,
+    message: String,
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Failure { code: 1, message }
+    }
+}
+
+fn partly(message: String) -> Failure {
+    Failure { code: PARTLY, message }
+}
+
+/// Progress, for a person. With --json it goes to the error stream, which leaves standard output
+/// to the one JSON document.
+macro_rules! say {
+    ($json:expr, $($arg:tt)*) => {
+        if $json { eprintln!($($arg)*) } else { println!($($arg)*) }
+    };
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -44,16 +83,16 @@ fn main() -> ExitCode {
         eprintln!("unknown option {bad}\n\n{USAGE}");
         return ExitCode::from(2);
     }
-    let opts = Options { all: has("--all"), dry_run: has("--dry-run"), yes: has("--yes") };
+    let opts = Options { all: has("--all"), dry_run: has("--dry-run"), yes: has("--yes"), json: has("--json") };
     let result = match words[..] {
-        ["list"] => list(has("--json"), has("--csv")),
-        ["scan", name] => scan_one(name, has("--json"), None),
-        ["scan", name, server] if has("--rules") => scan_one(name, has("--json"), Some(server)),
-        ["uninstall", name] => uninstall_one(name, has("--quiet"), !has("--no-clean"), &opts),
-        ["force-remove", name] => force_remove(name, &opts),
-        ["remove-entry", name] => remove_entry(name, &opts),
-        ["history"] => history(),
-        ["key", name] => rid_core::names::name_keys(name).pop().map(|key| println!("{key}")).ok_or_else(|| "this name is too generic to file rules under".into()),
+        ["list"] => list(opts.json, has("--csv")),
+        ["scan", name] => scan_one(name, opts.json, None),
+        ["scan", name, server] if has("--rules") => scan_one(name, opts.json, Some(server)),
+        ["uninstall", name] => reported(&opts, |out| uninstall_one(name, has("--quiet"), !has("--no-clean"), &opts, out)),
+        ["force-remove", name] => reported(&opts, |out| force_remove(name, &opts, out)),
+        ["remove-entry", name] => reported(&opts, |out| remove_entry(name, &opts, out)),
+        ["history"] => history(opts.json),
+        ["key", name] => rid_core::names::name_keys(name).pop().map(|key| println!("{key}")).ok_or_else(|| String::from("this name is too generic to file rules under").into()),
         ["trace", command] => trace(command, has("--msi")),
         ["context-menu", switch @ ("on" | "off")] => std::env::current_exe()
             .and_then(|cli| {
@@ -65,17 +104,12 @@ fn main() -> ExitCode {
                     "Uninstall with Rid Uninstaller",
                 )
             })
-            .map_err(|e| e.to_string()),
-        ["startup"] => {
-            for i in rid_core::startup::list(&Roots::from_system()) {
-                println!("{:<11} {:<15} {:<36.36} {}", format!("{:?}", i.status), format!("{:?}", i.source), i.title, i.command);
-            }
-            Ok(())
-        }
-        ["restore", batch] => restore(batch),
-        ["purge", batch] => ops::purge(batch).map(|at_restart| at_restart.iter().for_each(|f| println!("in use, deleted at the next restart: {f}"))).map_err(|e| e.to_string()),
+            .map_err(|e| e.to_string().into()),
+        ["startup"] => startup(opts.json),
+        ["restore", batch] => restore(batch, opts.json),
+        ["purge", batch] => purge(batch, opts.json),
         ["update"] if has("--all") => update_all(),
-        ["update"] => updates(has("--json")),
+        ["update"] => updates(opts.json),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -83,9 +117,9 @@ fn main() -> ExitCode {
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("error: {message}");
-            ExitCode::FAILURE
+        Err(failure) => {
+            eprintln!("error: {}", failure.message);
+            ExitCode::from(failure.code)
         }
     }
 }
@@ -94,10 +128,22 @@ struct Options {
     all: bool,
     dry_run: bool,
     yes: bool,
+    json: bool,
 }
 
 fn print_json(value: &impl serde::Serialize) {
     println!("{}", serde_json::to_string_pretty(value).expect("plain data"));
+}
+
+/// Runs a command that changes things. With --json, what it got done is printed whether it
+/// finished or not: the batch to undo matters most when something went wrong halfway.
+fn reported(opts: &Options, run: impl FnOnce(&mut Map<String, Value>) -> Result<(), Failure>) -> Result<(), Failure> {
+    let mut out = Map::new();
+    let result = run(&mut out);
+    if opts.json && !out.is_empty() {
+        print_json(&out);
+    }
+    result
 }
 
 fn list(json: bool, csv: bool) -> Result<(), Failure> {
@@ -142,15 +188,16 @@ fn find<'a>(apps: &'a [App], name: &str) -> Result<&'a App, Failure> {
     let wanted = name.to_lowercase();
     let exact: Vec<&App> = apps.iter().filter(|a| a.name.to_lowercase() == wanted).collect();
     let hits = if exact.is_empty() { apps.iter().filter(|a| a.name.to_lowercase().contains(&wanted)).collect() } else { exact };
-    match hits[..] {
-        [one] => Ok(one),
-        [] => Err(format!("no installed program matches '{name}'")),
-        _ => Err(format!(
+    let message = match hits[..] {
+        [one] => return Ok(one),
+        [] => format!("no installed program matches '{name}'"),
+        _ => format!(
             "'{name}' matches {} programs, be more specific:\n{}",
             hits.len(),
             hits.iter().map(|a| format!("  {}", a.name)).collect::<Vec<_>>().join("\n")
-        )),
-    }
+        ),
+    };
+    Err(Failure { code: NOT_FOUND, message })
 }
 
 fn describe(target: &Target) -> String {
@@ -163,10 +210,10 @@ fn describe(target: &Target) -> String {
     }
 }
 
-fn print_leftovers(found: &[Leftover], all: bool) {
+fn print_leftovers(found: &[Leftover], all: bool, json: bool) {
     for l in found {
         let mark = if l.certain || all { 'x' } else { ' ' };
-        println!("  [{mark}] {}  ({:?}, {} KB)", describe(&l.target), l.evidence, l.size_kb);
+        say!(json, "  [{mark}] {}  ({:?}, {} KB)", describe(&l.target), l.evidence, l.size_kb);
     }
 }
 
@@ -188,60 +235,72 @@ fn scan_one(name: &str, json: bool, rules_server: Option<&str>) -> Result<(), Fa
         print_json(&found);
     } else {
         println!("{} ({})", app.name, app.id);
-        print_leftovers(&found, false);
+        print_leftovers(&found, false, false);
     }
     Ok(())
 }
 
-fn confirmed(question: &str, opts: &Options) -> Result<bool, Failure> {
+/// Asks before something is changed. Anything but a yes fails, a closed or empty input included:
+/// run unattended without --yes, a command must not look like it did what it was asked to.
+fn confirm(question: &str, opts: &Options) -> Result<(), Failure> {
     if opts.yes {
-        return Ok(true);
+        return Ok(());
     }
-    print!("{question} [y/N] ");
-    io::stdout().flush().map_err(|e| e.to_string())?;
+    if opts.json {
+        eprint!("{question} [y/N] ");
+    } else {
+        print!("{question} [y/N] ");
+        io::stdout().flush().map_err(|e| e.to_string())?;
+    }
     let mut answer = String::new();
     io::stdin().lock().read_line(&mut answer).map_err(|e| e.to_string())?;
-    Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
+    if matches!(answer.trim(), "y" | "Y" | "yes") {
+        return Ok(());
+    }
+    Err(Failure { code: DECLINED, message: "not confirmed (pass --yes to go ahead without being asked)".into() })
 }
 
 /// Removes `targets` and reports every item. Fails if any item could not be removed.
-fn remove(app: &App, targets: &[Target]) -> Result<(), Failure> {
+fn remove(app: &App, targets: &[Target], opts: &Options, out: &mut Map<String, Value>) -> Result<(), Failure> {
     let installed = inventory::list_full().apps;
     let others = scan::other_program_dirs(&[&app.id], &installed);
     let report = ops::remove(&app.name, targets, &Roots::from_system(), &others, &[]).map_err(|e| e.to_string())?;
     for entry in &report.log {
-        println!("  {} {}  ({})", if entry.ok { "ok    " } else { "FAILED" }, describe(&entry.target), entry.message);
+        say!(opts.json, "  {} {}  ({})", if entry.ok { "ok    " } else { "FAILED" }, describe(&entry.target), entry.message);
     }
     for path in &report.pending_reboot {
-        println!("  in use, deleted at next restart (cannot be undone): {path}");
+        say!(opts.json, "  in use, deleted at next restart (cannot be undone): {path}");
     }
     if let Some(batch) = &report.batch {
-        println!("undo with: rid restore {batch}");
+        say!(opts.json, "undo with: rid restore {batch}");
     }
+    out.insert("removal".into(), json!(report));
     match report.log.iter().filter(|l| !l.ok).count() {
         0 => Ok(()),
-        n => Err(format!("{n} items could not be removed")),
+        n => Err(partly(format!("{n} items could not be removed"))),
     }
 }
 
-fn clean(app: &App, installed: &[App], opts: &Options) -> Result<(), Failure> {
+fn clean(app: &App, installed: &[App], opts: &Options, out: &mut Map<String, Value>) -> Result<(), Failure> {
     let found = scan::scan(app, installed, &Roots::from_system());
+    out.insert("leftovers".into(), json!(found));
     if found.is_empty() {
-        println!("no leftovers found");
+        say!(opts.json, "no leftovers found");
         return Ok(());
     }
-    print_leftovers(&found, opts.all);
+    print_leftovers(&found, opts.all, opts.json);
     if opts.dry_run {
         return Ok(());
     }
     let targets: Vec<Target> = found.into_iter().filter(|l| l.certain || opts.all).map(|l| l.target).collect();
-    if targets.is_empty() || !confirmed(&format!("Remove the {} marked items?", targets.len()), opts)? {
+    if targets.is_empty() {
         return Ok(());
     }
-    remove(app, &targets)
+    confirm(&format!("Remove the {} marked items?", targets.len()), opts)?;
+    remove(app, &targets, opts, out)
 }
 
-fn uninstall_one(name: &str, quiet: bool, clean_after: bool, opts: &Options) -> Result<(), Failure> {
+fn uninstall_one(name: &str, quiet: bool, clean_after: bool, opts: &Options, out: &mut Map<String, Value>) -> Result<(), Failure> {
     let inv = inventory::list_full();
     let app = find(&inv.apps, name)?;
     let command = if quiet {
@@ -249,47 +308,71 @@ fn uninstall_one(name: &str, quiet: bool, clean_after: bool, opts: &Options) -> 
     } else {
         app.uninstall_string.clone()
     };
-    println!("{} ({})", app.name, app.id);
-    println!("  runs: {}", if command.is_empty() { "package removal" } else { &command });
+    say!(opts.json, "{} ({})", app.name, app.id);
+    say!(opts.json, "  runs: {}", if command.is_empty() { "package removal" } else { &command });
+    out.insert("program".into(), json!({ "id": app.id, "name": app.name }));
+    out.insert("command".into(), json!(command));
+    out.insert("uninstalled".into(), json!(false));
     if opts.dry_run {
-        return if clean_after { clean(app, &inv.apps, opts) } else { Ok(()) };
+        return if clean_after { clean(app, &inv.apps, opts, out) } else { Ok(()) };
     }
-    if !confirmed(&format!("Uninstall '{}'?", app.name), opts)? {
-        return Ok(());
-    }
+    confirm(&format!("Uninstall '{}'?", app.name), opts)?;
     let outcome = uninstall::uninstall(app, quiet, &AtomicBool::new(false)).map_err(|e| e.to_string())?;
+    out.insert("exit_code".into(), json!(outcome.exit_code));
     let installed = inventory::list_full().apps;
     if installed.iter().any(|a| a.id == app.id) {
         // Its files are still in use by an installed program, so nothing is cleaned.
-        return Err(format!("the uninstaller exited with code {} and the program is still installed", outcome.exit_code));
+        return Err(format!("the uninstaller exited with code {} and the program is still installed", outcome.exit_code).into());
     }
-    println!("uninstalled");
-    if clean_after { clean(app, &installed, opts) } else { Ok(()) }
+    out.insert("uninstalled".into(), json!(true));
+    say!(opts.json, "uninstalled");
+    if clean_after { clean(app, &installed, opts, out) } else { Ok(()) }
 }
 
-fn force_remove(name: &str, opts: &Options) -> Result<(), Failure> {
+fn force_remove(name: &str, opts: &Options, out: &mut Map<String, Value>) -> Result<(), Failure> {
     let inv = inventory::list_full();
     let app = find(&inv.apps, name)?;
-    println!("{} ({}) - the program's uninstaller will NOT be run", app.name, app.id);
-    clean(app, &inv.apps, opts)
+    say!(opts.json, "{} ({}) - the program's uninstaller will NOT be run", app.name, app.id);
+    out.insert("program".into(), json!({ "id": app.id, "name": app.name }));
+    clean(app, &inv.apps, opts, out)
 }
 
-fn remove_entry(name: &str, opts: &Options) -> Result<(), Failure> {
+fn remove_entry(name: &str, opts: &Options, out: &mut Map<String, Value>) -> Result<(), Failure> {
     let inv = inventory::list_full();
     let app = find(&inv.apps, name)?;
     if app.reg_path.is_empty() {
-        return Err(format!("'{}' has no registry entry", app.name));
+        return Err(format!("'{}' has no registry entry", app.name).into());
     }
-    println!("{} ({})\n  key      {}", app.name, app.id, app.reg_path);
-    if opts.dry_run || !confirmed("Remove this entry from the list? Files stay.", opts)? {
+    say!(opts.json, "{} ({})\n  key      {}", app.name, app.id, app.reg_path);
+    out.insert("program".into(), json!({ "id": app.id, "name": app.name }));
+    out.insert("entry".into(), json!(app.reg_path));
+    if opts.dry_run {
         return Ok(());
     }
-    remove(app, &[Target::RegKey { key: app.reg_path.clone() }])
+    confirm("Remove this entry from the list? Files stay.", opts)?;
+    remove(app, &[Target::RegKey { key: app.reg_path.clone() }], opts, out)
 }
 
-fn history() -> Result<(), Failure> {
-    for b in ops::list() {
+fn history(json: bool) -> Result<(), Failure> {
+    let batches = ops::list();
+    if json {
+        print_json(&batches);
+        return Ok(());
+    }
+    for b in batches {
         println!("{}  {} items, {} KB  {}", b.id, b.items, b.size_kb, b.label);
+    }
+    Ok(())
+}
+
+fn startup(json: bool) -> Result<(), Failure> {
+    let items = rid_core::startup::list(&Roots::from_system());
+    if json {
+        print_json(&items);
+        return Ok(());
+    }
+    for i in items {
+        println!("{:<11} {:<15} {:<36.36} {}", format!("{:?}", i.status), format!("{:?}", i.source), i.title, i.command);
     }
     Ok(())
 }
@@ -337,7 +420,7 @@ fn update_all() -> Result<(), Failure> {
     }
     match failures {
         0 => Ok(()),
-        n => Err(format!("{n} updates failed")),
+        n => Err(partly(format!("{n} updates failed"))),
     }
 }
 
@@ -351,11 +434,44 @@ fn trace(command: &str, follow_msiexec: bool) -> Result<(), Failure> {
     Ok(())
 }
 
-fn restore(batch: &str) -> Result<(), Failure> {
+fn restore(batch: &str, json: bool) -> Result<(), Failure> {
     let problems = ops::restore(batch).map_err(|e| e.to_string())?;
+    if json {
+        print_json(&json!({ "batch": batch, "problems": problems }));
+    }
     if problems.is_empty() {
-        println!("restored");
+        say!(json, "restored");
         return Ok(());
     }
-    Err(format!("not everything could be restored (the rest stays in quarantine):\n  {}", problems.join("\n  ")))
+    Err(partly(format!("not everything could be restored (the rest stays in quarantine):\n  {}", problems.join("\n  "))))
+}
+
+fn purge(batch: &str, json: bool) -> Result<(), Failure> {
+    let at_restart = ops::purge(batch).map_err(|e| e.to_string())?;
+    if json {
+        print_json(&json!({ "batch": batch, "pending_reboot": at_restart }));
+    } else {
+        at_restart.iter().for_each(|f| println!("in use, deleted at the next restart: {f}"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_script_can_tell_the_outcomes_apart() {
+        assert_eq!(Failure::from(String::from("the uninstaller could not be started")).code, 1);
+        assert_eq!(find(&[], "nothing").err().map(|f| f.code), Some(NOT_FOUND));
+        assert_eq!(partly(String::from("2 items could not be removed")).code, PARTLY);
+        let yes = Options { all: false, dry_run: false, yes: true, json: true };
+        assert!(confirm("Uninstall?", &yes).is_ok());
+        // What a command got done reaches the caller with the failure, not instead of it.
+        let stopped = reported(&Options { json: false, ..yes }, |out| {
+            out.insert("uninstalled".into(), json!(true));
+            Err(Failure { code: DECLINED, message: String::new() })
+        });
+        assert_eq!(stopped.err().map(|f| f.code), Some(DECLINED));
+    }
 }
