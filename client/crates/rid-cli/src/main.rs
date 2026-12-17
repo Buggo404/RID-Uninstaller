@@ -259,6 +259,7 @@ fn describe(target: &Target) -> String {
         Target::RegKey { key } => format!("key      {key}"),
         Target::RegValue { key, name } => format!("value    {key} -> {name}"),
         Target::Service { name } => format!("service  {name}"),
+        Target::Task { path } => format!("task     {path}"),
     }
 }
 

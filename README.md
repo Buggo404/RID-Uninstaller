@@ -51,6 +51,7 @@ RID 的做法是**每一项残留都要说得出理由，每一次删除都能�
 | --- | --- |
 | **卸载** | 注册表登记的程序、MSI、Microsoft Store 应用，以及 Steam、Scoop、Chocolatey 安装的内容，都在一个列表里 |
 | **残留扫描** | 卸载后查找剩下的文件夹、注册表项、服务、快捷方式；每一项都标明依据，只有确定属于该程序的才默认勾选 |
+| **残留总览** | 工具菜单里的独立扫描：不依赖某个已卸载程序，找出失效的快捷方式、启动项、计划任务、服务、损坏的卸载项，以及无主的文件夹、HKCU 注册表项、商店应用数据、Steam 库文件夹和安装程序缓存；默认只勾选失效引用，删除前先进入隔离区 |
 | **强制删除** | 卸载器坏了或者早就不存在的程序，直接按残留扫描的结果清理 |
 | **批量与静默** | 一次选多个；卸载器支持时可全程不弹窗 |
 | **隔离区** | 删除的内容先移入隔离区，可以整批还原；保留时长可设，也可以选择直接永久删除 |
@@ -181,6 +182,7 @@ RID Uninstaller removes Windows programs completely, and lets you take it back. 
 **[Download the latest release](https://github.com/Buggo404/RID-Uninstaller/releases/latest)** for Windows 10 / 11 x64: the installer, or `-portable.zip`, which runs from any folder and keeps all its data beside itself. The installer is not code-signed yet, so SmartScreen shows "unknown publisher"; it is built from this repository by GitHub Actions and comes with `SHA256SUMS.txt`.
 
 - **Every leftover has a reason.** Each item shows the evidence it was found by (install location, shortcut target, publisher and name, an install trace). Items found by a similar name alone are not selected by default.
+- **Global leftovers section.** The **Leftovers** entry in the Tools menu scans independently of any uninstall: broken shortcuts, startup entries, scheduled tasks, services and uninstall entries, plus unowned folders, HKCU keys, Store app data, Steam library folders and installer cache. Only broken references are ticked by default; everything else is review-only with evidence and confidence, and removals go through quarantine. See [`docs/orphan-scan.md`](docs/orphan-scan.md).
 - **Guardrails.** The Windows folder, the Program Files root, your documents and other installed programs' folders are refused no matter what a scan says.
 - **Everything can be undone.** Removed files and registry keys go to a quarantine and can be restored as a whole.
 - **Install tracing without a driver.** Run a setup program through RID and it records every file and registry key the setup creates, using Windows' own event tracing (ETW).

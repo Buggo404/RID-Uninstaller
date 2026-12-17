@@ -1,12 +1,12 @@
 import { listen } from "@tauri-apps/api/event";
 import { computed, reactive, ref } from "vue";
-import { type App, type Category, type Inventory, type StartupItem, type TraceRecord, type UpdateItem, type UpgradeResult, api } from "./api";
+import { type App, type Category, type Inventory, type Orphan, type StartupItem, type TraceRecord, type UpdateItem, type UpgradeResult, api } from "./api";
 import { prefs } from "./prefs";
 
 // shortcut: a fixed window of days, make it a preference if people ask for another.
 const RECENT_DAYS = 7;
 
-export type View = "uninstaller" | "startup" | "updates";
+export type View = "uninstaller" | "startup" | "updates" | "leftovers";
 export type ListCategory = Category | "recent";
 export type JobMode = "uninstall" | "modify" | "force" | "entry";
 
@@ -157,6 +157,39 @@ export async function refresh() {
 
 export function start(mode: JobMode) {
   if (selection.value.length) job.value = { mode, apps: selection.value };
+}
+
+/** Global leftover scan: remnants of programs that are no longer installed. */
+export const leftovers = reactive({
+  items: [] as Orphan[],
+  warnings: [] as string[],
+  scanning: false,
+  scanned: false,
+  durationMs: 0,
+  scannedRoots: 0,
+});
+
+/** Ticked leftovers, kept here so switching views does not lose the selection. */
+export const orphanChecked = reactive(new Set<string>());
+
+export const orphanTotalKb = computed(() => leftovers.items.reduce((sum, item) => sum + item.size_kb, 0));
+
+export async function refreshOrphans() {
+  if (leftovers.scanning) return;
+  leftovers.scanning = true;
+  try {
+    const report = await api.scanOrphans();
+    leftovers.items = report.items;
+    leftovers.warnings = report.warnings;
+    leftovers.durationMs = report.duration_ms;
+    leftovers.scannedRoots = report.scanned_roots;
+    leftovers.scanned = true;
+    // Only structural breakage is ticked by default; everything else is reviewed first.
+    orphanChecked.clear();
+    for (const item of report.items) if (item.certain) orphanChecked.add(item.id);
+  } finally {
+    leftovers.scanning = false;
+  }
 }
 
 export type StartupGroup = "all" | "registry" | "folder" | "tasks" | "store";

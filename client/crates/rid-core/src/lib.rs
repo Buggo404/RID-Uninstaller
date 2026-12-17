@@ -15,6 +15,7 @@ pub mod links;
 pub mod msi;
 pub mod names;
 pub mod ops;
+pub mod orphans;
 pub mod paths;
 pub mod procs;
 pub mod rules;

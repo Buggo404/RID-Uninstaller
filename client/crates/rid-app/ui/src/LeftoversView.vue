@@ -1,0 +1,275 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from "vue";
+import { report } from "./actions";
+import { type Orphan, type OrphanCategory, type Report, api, formatSize, targetText } from "./api";
+import { type MsgKey, t } from "./i18n";
+import { prefs } from "./prefs";
+import { filter, leftovers, orphanChecked, refresh, refreshOrphans } from "./store";
+import { confirmBox, showMenu } from "./ui";
+
+const categoryOrder: OrphanCategory[] = [
+  "shortcut",
+  "startup",
+  "task",
+  "service",
+  "uninstall_entry",
+  "folder",
+  "registry",
+  "store_data",
+  "steam",
+  "msi_cache",
+];
+
+const selectedKey = ref<string | null>(null);
+const removing = ref(false);
+const resultReport = ref<Report | null>(null);
+const resultDialog = ref<HTMLDialogElement>();
+
+const textOf = (o: Orphan) => targetText(o.target);
+const reasonText = (o: Orphan) => t(`or.${o.reason}` as MsgKey);
+const categoryText = (c: OrphanCategory) => t(`oc.${c}` as MsgKey);
+const scoreLabel = (o: Orphan) => t(o.score >= 85 ? "or.high" : o.score >= 60 ? "or.medium" : "or.low");
+
+const matches = (o: Orphan, q: string) =>
+  !q ||
+  o.label.toLowerCase().includes(q) ||
+  textOf(o).toLowerCase().includes(q) ||
+  (o.related ?? "").toLowerCase().includes(q) ||
+  reasonText(o).toLowerCase().includes(q) ||
+  categoryText(o.category).toLowerCase().includes(q);
+
+const groups = computed(() => {
+  const q = filter.value.trim().toLowerCase();
+  return categoryOrder
+    .map((category) => {
+      const items = leftovers.items.filter((o) => o.category === category && matches(o, q));
+      return { category, items, all: items.length > 0 && items.every((o) => orphanChecked.has(o.id)), some: items.some((o) => orphanChecked.has(o.id)) };
+    })
+    .filter((g) => g.items.length > 0);
+});
+
+const rows = computed(() => groups.value.flatMap((g) => g.items));
+const current = computed(() => leftovers.items.find((o) => o.id === selectedKey.value) ?? null);
+const checkedItems = computed(() => leftovers.items.filter((o) => orphanChecked.has(o.id)));
+const checkedKb = computed(() => checkedItems.value.reduce((sum, o) => sum + o.size_kb, 0));
+const failures = computed(() => resultReport.value?.log.filter((l) => !l.ok) ?? []);
+const okCount = computed(() => (resultReport.value ? resultReport.value.log.length - failures.value.length : 0));
+
+const cutoff = () => new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
+const isRecent = (o: Orphan) => !!o.last_modified && o.last_modified >= cutoff();
+
+function toggle(o: Orphan) {
+  if (orphanChecked.has(o.id)) orphanChecked.delete(o.id);
+  else orphanChecked.add(o.id);
+}
+
+function toggleGroup(g: { items: Orphan[]; all: boolean }, checked: boolean) {
+  for (const item of g.items) {
+    if (checked) orphanChecked.add(item.id);
+    else orphanChecked.delete(item.id);
+  }
+}
+
+function registryPath(key: string) {
+  if (key.startsWith("HKLM\\")) return "HKEY_LOCAL_MACHINE" + key.slice(4);
+  if (key.startsWith("HKCU\\")) return "HKEY_CURRENT_USER" + key.slice(4);
+  return key;
+}
+
+function locationOf(o: Orphan): string {
+  const target = o.target;
+  if (target.kind === "dir") return target.path;
+  if (target.kind === "file") return target.path.replace(/\\[^\\]*$/, "");
+  if (target.kind === "reg_key" || target.kind === "reg_value") return registryPath(target.key);
+  return "";
+}
+
+function openLocation(o: Orphan) {
+  const target = o.target;
+  if (target.kind === "dir") return api.openFolder(target.path).catch(report);
+  if (target.kind === "file") return api.openFolder(locationOf(o)).catch(report);
+  if (target.kind === "reg_key" || target.kind === "reg_value") return api.openRegistry(registryPath(target.key)).catch(report);
+}
+
+function openContext(o: Orphan, e: MouseEvent) {
+  selectedKey.value = o.id;
+  showMenu(e, [
+    { label: t("or.copyPath"), run: () => navigator.clipboard.writeText(textOf(o)).catch(report) },
+    { label: t("st.openLocation"), disabled: !locationOf(o), run: () => openLocation(o) },
+  ]);
+}
+
+async function rescan() {
+  await refreshOrphans().catch(report);
+  if (selectedKey.value && !leftovers.items.some((o) => o.id === selectedKey.value)) selectedKey.value = null;
+}
+
+async function removeSelected() {
+  const items = checkedItems.value;
+  if (!items.length || removing.value) return;
+  const kb = formatSize(checkedKb.value) || "0 KB";
+  const question = prefs.permanentDelete
+    ? t("or.confirmRemovePermanent", items.length, kb)
+    : t("or.confirmRemove", items.length, kb);
+  if (!(await confirmBox(question))) return;
+  removing.value = true;
+  try {
+    resultReport.value = await api.removeOrphans(items.map((o) => o.target), prefs.permanentDelete);
+    resultDialog.value?.showModal();
+    // The installed list may have lost a broken entry; the leftover scan is stale either way.
+    await Promise.all([refresh().catch(console.error), refreshOrphans().catch(console.error)]);
+    if (selectedKey.value && !leftovers.items.some((o) => o.id === selectedKey.value)) selectedKey.value = null;
+  } catch (e) {
+    report(e);
+  } finally {
+    removing.value = false;
+  }
+}
+
+function onKey(e: KeyboardEvent) {
+  const list = rows.value;
+  if (!list.length) return;
+  const at = list.findIndex((o) => o.id === selectedKey.value);
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    const to = at < 0 ? 0 : Math.max(0, Math.min(list.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)));
+    selectedKey.value = list[to].id;
+  } else if (e.key === " " && at >= 0) {
+    e.preventDefault();
+    toggle(list[at]);
+  }
+}
+
+onMounted(() => {
+  // Opening the section runs the scan once; later visits keep the result until refresh or rescan.
+  if (!leftovers.scanned && !leftovers.scanning) refreshOrphans().catch(report);
+});
+</script>
+
+<template>
+  <div class="body">
+    <section class="list orphan-list" tabindex="0" @keydown="onKey">
+      <div v-if="leftovers.scanning && !leftovers.items.length" class="empty orphan-empty">
+        <p>{{ t("or.scanning") }}</p>
+        <div class="progress" role="progressbar"><i></i></div>
+      </div>
+      <template v-else>
+        <p v-if="!groups.length && filter" class="empty">{{ t("list.noMatch", filter, t("nav.leftovers")) }}</p>
+        <p v-else-if="!groups.length" class="empty">{{ t("or.none") }}</p>
+        <template v-else>
+          <div v-for="g in groups" :key="g.category" class="orphan-group">
+            <label class="check orphan-group-head">
+              <input
+                type="checkbox"
+                :checked="g.all"
+                :indeterminate="g.some && !g.all"
+                @change="toggleGroup(g, ($event.target as HTMLInputElement).checked)"
+              />
+              <span class="orphan-group-title">{{ categoryText(g.category) }}</span>
+              <span class="count">{{ g.items.length }}</span>
+            </label>
+            <div
+              v-for="o in g.items"
+              :key="o.id"
+              class="orphan-row"
+              :class="{ active: o.id === selectedKey, ticked: orphanChecked.has(o.id) }"
+              @click="selectedKey = o.id"
+              @contextmenu.prevent.stop="openContext(o, $event)"
+            >
+              <label class="orphan-check" @click.stop>
+                <input type="checkbox" :checked="orphanChecked.has(o.id)" :aria-label="o.label" @change="toggle(o)" />
+              </label>
+              <div class="orphan-main">
+                <div class="orphan-title">
+                  <span class="orphan-name" :title="o.label">{{ o.label }}</span>
+                  <span v-if="o.documents" class="chip warn">{{ t("wiz.documents", o.documents) }}</span>
+                </div>
+                <div class="orphan-path" :title="textOf(o)">{{ textOf(o) }}</div>
+                <div class="orphan-meta">
+                  <span class="chip" :class="{ warn: !o.certain }">{{ reasonText(o) }}</span>
+                  <span v-if="o.last_modified" class="orphan-date">{{ o.last_modified }}</span>
+                  <span class="trace-size">{{ formatSize(o.size_kb) }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </template>
+      </template>
+    </section>
+
+    <aside class="panel" :class="{ closed: !prefs.details }" :inert="!prefs.details" aria-live="polite">
+      <div class="panel-inner">
+        <div class="orphan-actions">
+          <button type="button" class="btn" :disabled="leftovers.scanning || removing" @click="rescan">
+            {{ leftovers.scanning ? t("or.scanning") : t("or.rescan") }}
+          </button>
+          <button type="button" class="btn danger" :disabled="!checkedItems.length || removing || leftovers.scanning" @click="removeSelected">
+            {{ t("or.remove", checkedItems.length) }}
+          </button>
+        </div>
+        <p v-if="leftovers.scanned" class="note">{{ t("or.scanned", leftovers.scannedRoots, leftovers.durationMs) }}</p>
+        <p v-if="leftovers.warnings.length" class="notice" :title="leftovers.warnings.join('\n')">
+          {{ t("status.warnings", leftovers.warnings.length) }}
+        </p>
+
+        <template v-if="current">
+          <div class="panel-head">
+            <h2>{{ current.label }}</h2>
+          </div>
+          <dl class="props">
+            <dt>{{ t("or.category") }}</dt>
+            <dd>{{ categoryText(current.category) }}</dd>
+            <dt>{{ t("or.evidence") }}</dt>
+            <dd>{{ reasonText(current) }}</dd>
+            <dt>{{ t("or.confidence") }}</dt>
+            <dd>{{ scoreLabel(current) }}</dd>
+            <template v-if="current.related">
+              <dt>{{ t("or.related") }}</dt>
+              <dd class="command">{{ current.related }}</dd>
+            </template>
+            <template v-if="current.last_modified">
+              <dt>{{ t("or.modified") }}</dt>
+              <dd>{{ current.last_modified }}</dd>
+            </template>
+            <template v-if="current.size_kb">
+              <dt>{{ t("or.size") }}</dt>
+              <dd>{{ formatSize(current.size_kb) }}</dd>
+            </template>
+          </dl>
+          <p v-if="current.documents" class="notice">{{ t("wiz.documents", current.documents) }}</p>
+          <p v-if="!current.certain" class="note">{{ t("or.reviewNote") }}</p>
+          <p v-else class="note">{{ t("or.strongNote") }}</p>
+          <p v-if="current.contains_executable" class="note">{{ t("or.containsExecutable") }}</p>
+          <p v-if="isRecent(current)" class="note">{{ t("or.recentWarning") }}</p>
+          <button v-if="locationOf(current)" type="button" class="link" @click="openLocation(current)">{{ textOf(current) }}</button>
+          <p v-else class="command">{{ textOf(current) }}</p>
+        </template>
+        <p v-else class="empty">{{ t("panel.none") }}</p>
+      </div>
+    </aside>
+
+    <dialog ref="resultDialog" class="dialog wizard" aria-labelledby="leftovers-result-title" @close="resultReport = null">
+      <h2 id="leftovers-result-title">{{ t("or.resultTitle") }}</h2>
+      <template v-if="resultReport">
+        <p role="status">{{ t("wiz.done", okCount) }}</p>
+        <div v-if="failures.length" class="notice" role="alert">
+          <p>{{ t("wiz.doneFailed", failures.length) }}</p>
+          <ul>
+            <li v-for="(f, i) in failures" :key="i">{{ targetText(f.target) }}: {{ f.message }}</li>
+          </ul>
+        </div>
+        <div v-if="resultReport.pending_reboot.length" class="notice">
+          <p>{{ t(resultReport.batch ? "wiz.pending" : "wiz.pendingDelete") }}</p>
+          <ul>
+            <li v-for="p in resultReport.pending_reboot" :key="p">{{ p }}</li>
+          </ul>
+        </div>
+        <p v-if="resultReport.batch" class="note">{{ t("wiz.undo") }}</p>
+      </template>
+      <form method="dialog" class="dialog-buttons">
+        <span class="spacer"></span>
+        <button class="btn primary" autofocus>{{ t("btn.close") }}</button>
+      </form>
+    </dialog>
+  </div>
+</template>

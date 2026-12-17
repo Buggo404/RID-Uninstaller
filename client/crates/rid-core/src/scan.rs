@@ -21,6 +21,8 @@ pub enum Target {
     RegKey { key: String },
     RegValue { key: String, name: String },
     Service { name: String },
+    /// Scheduled task path as Task Scheduler reports it, e.g. `\Vendor\Name`.
+    Task { path: String },
 }
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,7 +192,7 @@ pub fn traced(items: &[Target], roots: &Roots, others: &[PathBuf]) -> Vec<Leftov
                 safety::check_value(key).is_ok()
                     && key.split_once('\\').and_then(|(hive, path)| open(hive, path)).is_some_and(|k| k.get_raw_value(name).is_ok())
             }
-            Target::Service { .. } => false,
+            Target::Service { .. } | Target::Task { .. } => false,
         })
         .map(|item| leftover(item.clone(), Evidence::Traced, true))
         .collect()

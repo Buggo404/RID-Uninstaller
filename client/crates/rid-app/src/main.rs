@@ -10,7 +10,7 @@ use rid_core::ops::{self, BatchInfo, Report};
 use rid_core::procs::{self, Proc};
 use rid_core::safety::Roots;
 use rid_core::scan::{self, Leftover, Target};
-use rid_core::{ai, facts, icons, installer, paths, rules, shell, startup, trace, traced, uninstall, updates};
+use rid_core::{ai, facts, icons, installer, orphans, paths, rules, shell, startup, trace, traced, uninstall, updates};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{Emitter, Manager};
@@ -272,6 +272,7 @@ fn ai_ask(state: State, question: Question, lang: String) -> CmdResult<ai::Answe
                 Target::RegKey { key } => (key.clone(), "registry key"),
                 Target::RegValue { key, name } => (format!("{key} -> {name}"), "registry value"),
                 Target::Service { name } => (name.clone(), "service"),
+                Target::Task { path } => (path.clone(), "scheduled task"),
             };
             ("leftover", facts::leftover(&name, &item, kind, evidence, *size_kb, *documents))
         }
@@ -574,6 +575,31 @@ fn remove_leftovers(state: State, label: String, ids: Vec<String>, targets: Vec<
     Ok(report)
 }
 
+/// Global leftover scan: no program is being removed, so every item must stand on its own
+/// evidence and pass the same safety checks at removal time.
+#[tauri::command(async)]
+fn scan_orphans() -> CmdResult<orphans::Report> {
+    let installed = inventory::list_full();
+    Ok(orphans::scan(&installed.apps, &Roots::from_system()))
+}
+
+#[tauri::command(async)]
+fn remove_orphans(targets: Vec<Target>, permanent: bool) -> CmdResult<Report> {
+    let installed = inventory::list_full().apps;
+    let others = scan::other_program_dirs(&[], &installed);
+    let mut report = ops::remove("Leftover scan", &targets, &Roots::from_system(), &others, &[]).map_err(err)?;
+    if permanent
+        && report.pending_reboot.is_empty()
+        && let Some(batch) = report.batch.take()
+    {
+        match ops::purge(&batch) {
+            Ok(at_restart) => report.pending_reboot = at_restart,
+            Err(_) => report.batch = Some(batch),
+        }
+    }
+    Ok(report)
+}
+
 /// Removes only the entries from the installed-programs list, nothing else.
 #[tauri::command(async)]
 fn remove_entries(state: State, label: String, ids: Vec<String>) -> CmdResult<Report> {
@@ -802,6 +828,8 @@ fn main() {
             kill_processes,
             remove_leftovers,
             remove_entries,
+            scan_orphans,
+            remove_orphans,
             quarantine_list,
             quarantine_restore,
             quarantine_purge,

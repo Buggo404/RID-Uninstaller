@@ -7,6 +7,7 @@ use winreg::enums::HKEY_CURRENT_USER;
 
 use super::*;
 use crate::testutil::Sandbox;
+use crate::{orphans, startup};
 
 thread_local! {
     /// Redirects quarantine storage into the test's sandbox (each test runs on its own thread).
@@ -93,6 +94,34 @@ fn protected_targets_are_refused_at_removal_time() {
     }
     let report = remove("bad", &[Target::Service { name: "Tcpip".into() }], &roots, &[], &[]).unwrap();
     assert!(!report.log[0].ok, "a Windows service must be refused: {:?}", report.log);
+}
+
+/// A broken startup shortcut offered by the global scan is removed through the normal
+/// quarantine and restored like any other leftover.
+#[test]
+fn orphan_scan_targets_go_through_quarantine_and_restore() {
+    let s = sandbox("orphan-roundtrip");
+    let roots = s.roots();
+    let exe = s.file(r"Apps\GoneApp\gone.exe");
+    startup::add(startup::AddTo::FolderUser, "GoneApp", &exe.to_string_lossy(), "", &roots).unwrap();
+    fs::remove_file(&exe).unwrap();
+    let link = roots.start_menus[0].join("Startup").join("GoneApp.lnk");
+    assert!(link.exists());
+
+    let report = orphans::scan(&[], &roots);
+    let found = report
+        .items
+        .into_iter()
+        .find(|item| item.category == orphans::Category::Startup)
+        .expect("broken startup shortcut should be offered");
+    assert!(found.certain);
+
+    let removed = remove("Leftovers", &[found.target], &roots, &[], &[]).unwrap();
+    assert!(removed.log.iter().all(|l| l.ok), "{:?}", removed.log);
+    assert!(!link.exists());
+    let batch = removed.batch.expect("removal should create an undo batch");
+    assert_eq!(restore(&batch).unwrap(), Vec::<String>::new());
+    assert!(link.exists(), "restore should put the startup shortcut back");
 }
 
 #[test]

@@ -266,7 +266,8 @@ onMounted(() =>
           <label v-for="(l, i) in g.items" :key="i" class="trace" @contextmenu.prevent.stop="askLeftover(l, $event)">
             <input v-model="l.checked" type="checkbox" />
             <span class="trace-path">
-              <template v-if="l.target.kind === 'service'">{{ t("kind.service") }}: </template>{{ targetText(l.target) }}
+              <template v-if="l.target.kind === 'service'">{{ t("kind.service") }}: </template>
+              <template v-else-if="l.target.kind === 'task'">{{ t("kind.task") }}: </template>{{ targetText(l.target) }}
             </span>
             <span v-if="l.documents" class="chip warn">{{ t("wiz.documents", l.documents) }}</span>
             <span v-else class="chip" :class="{ warn: !l.certain }" :title="l.certain ? '' : t('wiz.uncertain')">{{ t(`ev.${l.evidence}`) }}</span>
