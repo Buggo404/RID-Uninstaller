@@ -263,7 +263,10 @@ input:is([type="checkbox"], [type="radio"]):disabled {
 .select-list {
   top: calc(100% + 4px);
   left: 0;
-  right: 0;
+  right: auto;
+  min-width: 100%;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 24px));
   transform-origin: top;
 }
 
@@ -272,7 +275,9 @@ input:is([type="checkbox"], [type="radio"]):disabled {
   align-items: center;
   height: 28px;
   padding: 0 8px;
+  overflow: hidden;
   border-radius: 5px;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 

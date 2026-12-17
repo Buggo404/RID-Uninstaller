@@ -52,6 +52,7 @@ function onFocusOut(e: FocusEvent) {
       role="combobox"
       aria-haspopup="listbox"
       :aria-expanded="open"
+      :aria-label="current?.label"
       :disabled="disabled"
       :title="current?.label"
       @click="toggle"
@@ -68,6 +69,7 @@ function onFocusOut(e: FocusEvent) {
           role="option"
           :aria-selected="o.value === model"
           :class="{ active: i === active }"
+          :title="o.label"
           @mouseenter="active = i"
           @mousedown.prevent="pick(o.value)"
         >
