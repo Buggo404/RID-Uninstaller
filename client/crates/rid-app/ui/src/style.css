@@ -373,7 +373,7 @@ a {
 
 .header-select {
   flex: none;
-  width: 132px;
+  width: clamp(132px, 19vw, 190px);
 }
 
 .status {

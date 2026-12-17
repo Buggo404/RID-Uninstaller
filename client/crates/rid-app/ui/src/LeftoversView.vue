@@ -4,21 +4,8 @@ import { report } from "./actions";
 import { type Orphan, type OrphanCategory, type Report, api, formatSize, targetText } from "./api";
 import { type MsgKey, t } from "./i18n";
 import { prefs } from "./prefs";
-import { filter, leftovers, orphanChecked, refresh, refreshOrphans } from "./store";
+import { filter, leftovers, orphanCategories, orphanChecked, refresh, refreshOrphans } from "./store";
 import { confirmBox, showMenu } from "./ui";
-
-const categoryOrder: OrphanCategory[] = [
-  "shortcut",
-  "startup",
-  "task",
-  "service",
-  "uninstall_entry",
-  "folder",
-  "registry",
-  "store_data",
-  "steam",
-  "msi_cache",
-];
 
 const selectedKey = ref<string | null>(null);
 const removing = ref(false);
@@ -40,7 +27,8 @@ const matches = (o: Orphan, q: string) =>
 
 const groups = computed(() => {
   const q = filter.value.trim().toLowerCase();
-  return categoryOrder
+  return orphanCategories
+    .filter((category) => leftovers.group === "all" || leftovers.group === category)
     .map((category) => {
       const items = leftovers.items.filter((o) => o.category === category && matches(o, q));
       return { category, items, all: items.length > 0 && items.every((o) => orphanChecked.has(o.id)), some: items.some((o) => orphanChecked.has(o.id)) };
@@ -49,8 +37,10 @@ const groups = computed(() => {
 });
 
 const rows = computed(() => groups.value.flatMap((g) => g.items));
-const current = computed(() => leftovers.items.find((o) => o.id === selectedKey.value) ?? null);
-const checkedItems = computed(() => leftovers.items.filter((o) => orphanChecked.has(o.id)));
+const groupName = computed(() => (leftovers.group === "all" ? t("nav.leftovers") : t(`oc.${leftovers.group}` as MsgKey)));
+const current = computed(() => rows.value.find((o) => o.id === selectedKey.value) ?? null);
+// Only rows the current search/group shows are removed, so a hidden tick can never be deleted by accident.
+const checkedItems = computed(() => rows.value.filter((o) => orphanChecked.has(o.id)));
 const checkedKb = computed(() => checkedItems.value.reduce((sum, o) => sum + o.size_kb, 0));
 const failures = computed(() => resultReport.value?.log.filter((l) => !l.ok) ?? []);
 const okCount = computed(() => (resultReport.value ? resultReport.value.log.length - failures.value.length : 0));
@@ -134,7 +124,7 @@ function onKey(e: KeyboardEvent) {
     e.preventDefault();
     const to = at < 0 ? 0 : Math.max(0, Math.min(list.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)));
     selectedKey.value = list[to].id;
-  } else if (e.key === " " && at >= 0) {
+  } else if (e.key === " " && at >= 0 && !(e.target instanceof HTMLInputElement)) {
     e.preventDefault();
     toggle(list[at]);
   }
@@ -154,7 +144,8 @@ onMounted(() => {
         <div class="progress" role="progressbar"><i></i></div>
       </div>
       <template v-else>
-        <p v-if="!groups.length && filter" class="empty">{{ t("list.noMatch", filter, t("nav.leftovers")) }}</p>
+        <p v-if="!groups.length && filter" class="empty">{{ t("list.noMatch", filter, groupName) }}</p>
+        <p v-else-if="!groups.length && leftovers.items.length" class="empty">{{ t("or.emptyGroup") }}</p>
         <p v-else-if="!groups.length" class="empty">{{ t("or.none") }}</p>
         <template v-else>
           <div v-for="g in groups" :key="g.category" class="orphan-group">
@@ -177,7 +168,7 @@ onMounted(() => {
               @contextmenu.prevent.stop="openContext(o, $event)"
             >
               <label class="orphan-check" @click.stop>
-                <input type="checkbox" :checked="orphanChecked.has(o.id)" :aria-label="o.label" @change="toggle(o)" />
+                <input type="checkbox" :checked="orphanChecked.has(o.id)" :aria-label="`${o.label}: ${textOf(o)}`" @change="toggle(o)" />
               </label>
               <div class="orphan-main">
                 <div class="orphan-title">
@@ -237,7 +228,8 @@ onMounted(() => {
             </template>
           </dl>
           <p v-if="current.documents" class="notice">{{ t("wiz.documents", current.documents) }}</p>
-          <p v-if="!current.certain" class="note">{{ t("or.reviewNote") }}</p>
+          <p v-if="current.category === 'dev_cache'" class="note">{{ t("or.cacheNote") }}</p>
+          <p v-else-if="!current.certain" class="note">{{ t("or.reviewNote") }}</p>
           <p v-else class="note">{{ t("or.strongNote") }}</p>
           <p v-if="current.contains_executable" class="note">{{ t("or.containsExecutable") }}</p>
           <p v-if="isRecent(current)" class="note">{{ t("or.recentWarning") }}</p>

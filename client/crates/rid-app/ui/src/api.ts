@@ -245,7 +245,8 @@ export type OrphanCategory =
   | "registry"
   | "store_data"
   | "steam"
-  | "msi_cache";
+  | "msi_cache"
+  | "dev_cache";
 
 export type OrphanReason =
   | "broken_shortcut"
@@ -259,7 +260,8 @@ export type OrphanReason =
   | "registry_no_owner"
   | "store_data_unregistered"
   | "steam_folder_unowned"
-  | "msi_cache_orphan";
+  | "msi_cache_orphan"
+  | "dev_cache";
 
 export interface Orphan {
   id: string;
@@ -267,7 +269,7 @@ export interface Orphan {
   label: string;
   category: OrphanCategory;
   reason: OrphanReason;
-  /** Selected by default: only structural breakage is preselected. */
+  /** Selected by default: only broken references are preselected. */
   certain: boolean;
   /** 0..100 confidence that nothing installed or alive owns this item. */
   score: number;

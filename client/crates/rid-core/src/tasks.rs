@@ -175,11 +175,17 @@ fn exec_task(task: &IRegisteredTask) -> windows::core::Result<Option<ExecTask>> 
     }
 }
 
+/// Windows' own maintenance tasks live under the root `\Microsoft` folder.
+fn windows_owned_task_path(path: &str) -> bool {
+    let lower = path.to_lowercase();
+    lower == r"\microsoft" || lower.starts_with(r"\microsoft\")
+}
+
 fn walk_exec(folder: &ITaskFolder, out: &mut Vec<ExecTask>) -> windows::core::Result<()> {
     // SAFETY: as above.
     unsafe {
         // Windows' own maintenance tasks are not leftovers of an installed program.
-        if folder.Path()?.to_string().to_lowercase().starts_with(r"\microsoft") {
+        if windows_owned_task_path(&folder.Path()?.to_string()) {
             return Ok(());
         }
         if out.len() >= 5000 {

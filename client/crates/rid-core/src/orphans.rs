@@ -4,9 +4,9 @@
 //! therefore builds an inventory of what is alive (installed programs, Store packages, running
 //! processes, existing shortcuts, startup entries, scheduled tasks, services and Windows'
 //! execution history), and only offers what nothing alive claims. Evidence is deliberately
-//! conservative: only broken references and old empty folders are preselected; folders, registry
-//! keys, Store data, Steam folders and installer cache are review-only. Every item still goes
-//! through the same safety checks and quarantine when removed.
+//! conservative: only broken references are preselected; folders, registry keys, Store data,
+//! Steam folders, installer cache and developer tool caches are review-only. Every item still
+//! goes through the same safety checks and quarantine when removed.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -53,6 +53,7 @@ pub enum Category {
     StoreData,
     Steam,
     MsiCache,
+    DevCache,
 }
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +71,7 @@ pub enum Reason {
     StoreDataUnregistered,
     SteamFolderUnowned,
     MsiCacheOrphan,
+    DevCache,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -80,7 +82,7 @@ pub struct Orphan {
     pub label: String,
     pub category: Category,
     pub reason: Reason,
-    /// Selected by default: only structural breakage or an old empty folder qualifies.
+    /// Selected by default: only structurally broken references qualify.
     pub certain: bool,
     /// 0..=100 confidence that nothing installed or alive owns the item.
     pub score: u8,
@@ -108,6 +110,7 @@ enum FolderKind {
     StoreData,
     Steam,
     MsiCache,
+    DevCache,
 }
 
 struct FolderCandidate {
@@ -437,7 +440,8 @@ const EXCLUDED_FOLDERS: &[&str] = &[
     "windows photo viewer", "windows media player", "windowspowershell", "powershell", "internet explorer",
     "application data", "downloaded installations", "downloaded program files", "device stage", "devicesync",
     "fontcache", "iconcache", "systemtemp", "winget", "microsoft_corporation", "npm", "npm-cache", "pip", "pnpm",
-    "pnpm-cache", "pnpm-state", "yarn", "node-gyp", "go-build", "ms-playwright", "fontconfig", "cache", "caches", "logs",
+    "pnpm-cache", "pnpm-state", "pnpm-store", "yarn", "node-gyp", "go-build", "ms-playwright", "composer", "fontconfig",
+    "cache", "caches", "logs",
     "log", "crashpad", "crashreports", "sun", "nvidia", "nvidia corporation", "amd", "ati", "intel", "realtek",
     "synaptics", "conexant", "khronos", "vulkanrt", "easyanticheat", "battleye", "eossdk", "epic online services",
     "unity", "unity hub", "nuget", "chocolatey", "package management", "packagemanagement", "rid uninstaller",
@@ -567,6 +571,9 @@ fn folder_verdict(
             (Reason::SteamFolderUnowned, score, false, None)
         }
         FolderKind::MsiCache => (Reason::MsiCacheOrphan, 85, false, None),
+        // A cache is safe to remove in the sense that its tool rebuilds it, but it is never
+        // preselected: the user chooses whether to free the space.
+        FolderKind::DevCache => (Reason::DevCache, 90, false, None),
         FolderKind::General if empty => {
             let score = if recent { 70 } else { 95 };
             (Reason::FolderEmpty, score, false, None)
@@ -635,6 +642,7 @@ fn measure_folders(
                         FolderKind::StoreData => Category::StoreData,
                         FolderKind::Steam => Category::Steam,
                         FolderKind::MsiCache => Category::MsiCache,
+                        FolderKind::DevCache => Category::DevCache,
                     },
                     reason,
                     certain: certain && stats.documents == 0,
@@ -984,6 +992,7 @@ fn finish_structural(raw: Vec<Structural>, roots: &Roots, others: &[PathBuf], in
                 let resolved = safety::resolve(Path::new(path));
                 safety::check_path(&resolved, roots, others).is_ok()
             }
+            Target::RegKey { key } => safety::check_key(key).is_ok(),
             Target::RegValue { key, .. } => safety::check_value(key).is_ok(),
             Target::Task { path } => safety::check_task(path).is_ok(),
             Target::Service { name } => {
@@ -1442,6 +1451,58 @@ fn collect_steam(
     scanned
 }
 
+/// Well-known cache folders of programming tools on Windows. Each entry is (label, default path).
+/// Only the cache portions are listed: toolchain and package stores that are not regenerable
+/// (rustup toolchains, Cargo's bin, global npm packages) are never included.
+fn dev_cache_candidates(roots: &Roots) -> Vec<(&'static str, PathBuf)> {
+    let p = &roots.profile;
+    let l = &roots.local;
+    vec![
+        ("npm", l.join("npm-cache")),
+        ("pnpm", l.join("pnpm").join("store")),
+        ("pnpm", l.join("pnpm-store")),
+        ("pnpm", l.join("pnpm-cache")),
+        ("Yarn", l.join("Yarn").join("Cache")),
+        ("Yarn", l.join("Yarn").join("Berry").join("cache")),
+        ("Bun", p.join(".bun").join("install").join("cache")),
+        ("Cargo", p.join(".cargo").join("registry").join("cache")),
+        ("Cargo", p.join(".cargo").join("registry").join("src")),
+        ("Cargo", p.join(".cargo").join("git")),
+        ("Rustup", p.join(".rustup").join("downloads")),
+        ("Rustup", p.join(".rustup").join("tmp")),
+        ("pip", l.join("pip").join("Cache")),
+        ("Go", l.join("go-build")),
+        ("NuGet", p.join(".nuget").join("packages")),
+        ("NuGet", l.join("NuGet").join("v3-cache")),
+        ("Gradle", p.join(".gradle").join("caches")),
+        ("Maven", p.join(".m2").join("repository")),
+        ("Playwright", l.join("ms-playwright")),
+        ("Composer", l.join("Composer")),
+    ]
+}
+
+fn collect_dev_caches(
+    roots: &Roots,
+    others: &[PathBuf],
+    out: &mut Vec<FolderCandidate>,
+    _warnings: &mut Vec<String>,
+) -> usize {
+    let mut scanned = 0;
+    for (label, path) in dev_cache_candidates(roots) {
+        let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+        if !meta.is_dir() || is_reparse(&meta) {
+            continue;
+        }
+        let resolved = safety::resolve(&path);
+        if safety::check_path(&resolved, roots, others).is_err() {
+            continue;
+        }
+        scanned += 1;
+        out.push(FolderCandidate { path: resolved, label: label.to_string(), kind: FolderKind::DevCache });
+    }
+    scanned
+}
+
 fn collect_registry(index: &Index, out: &mut Vec<Orphan>, warnings: &mut Vec<String>) -> usize {
     // Only HKCU: HKLM\SOFTWARE is full of hardware, runtime and shared component keys that
     // no uninstall entry lists. Per-program scans cover HKLM with product evidence.
@@ -1508,6 +1569,7 @@ fn category_rank(category: Category) -> u8 {
         Category::StoreData => 7,
         Category::Steam => 8,
         Category::MsiCache => 9,
+        Category::DevCache => 10,
     }
 }
 
@@ -1543,6 +1605,7 @@ pub fn scan(installed: &[App], roots: &Roots) -> Report {
     scanned_roots += collect_store_data(roots, &index, &others, &mut folder_candidates, &mut warnings);
     scanned_roots += collect_steam(roots, &index, &others, &mut folder_candidates, &mut warnings);
     scanned_roots += collect_msi_cache(roots, &index, &others, &mut folder_candidates, &mut warnings);
+    scanned_roots += collect_dev_caches(roots, &others, &mut folder_candidates, &mut warnings);
     scanned_roots += collect_registry(&index, &mut items, &mut warnings);
     items.extend(measure_folders(folder_candidates, roots, &others, &missing_history, now_secs()));
 
@@ -1630,6 +1693,7 @@ mod tests {
         assert_eq!(folder_verdict(FolderKind::General, &recent_empty, now, None), (Reason::FolderEmpty, 70, false, None));
         assert_eq!(folder_verdict(FolderKind::Steam, &old_file, now, None), (Reason::SteamFolderUnowned, 80, false, None));
         assert!(!folder_verdict(FolderKind::MsiCache, &old_empty, now, None).2);
+        assert_eq!(folder_verdict(FolderKind::DevCache, &recent_file, now, None), (Reason::DevCache, 90, false, None));
     }
 
     #[test]
@@ -1721,5 +1785,69 @@ mod tests {
         assert!(clean_exe("MsiExec.exe /X{GUID}", &roots).is_none());
         assert!(under_windows(Path::new(r"C:\Windows\System32\cmd.exe"), &roots));
         assert!(!under_windows(Path::new(r"C:\Program Files\App\app.exe"), &roots));
+    }
+
+    #[test]
+    fn broken_uninstall_entries_pass_the_allowed_target_filter() {
+        let s = Sandbox::new("orphans-uninstall-entry");
+        let roots = s.roots();
+        let raw = vec![Structural {
+            target: Target::RegKey { key: r"HKCU\Software\RidTestVendorBroken".into() },
+            label: "Broken App".into(),
+            category: Category::UninstallEntry,
+            reason: Reason::UninstallEntryBroken,
+            related: Some(r"C:\Missing\unins000.exe".into()),
+            score: 95,
+        }];
+        let items = finish_structural(raw, &roots, &[], &Index::default());
+        assert_eq!(items.len(), 1, "a broken uninstall entry must survive the allowed-target filter");
+        assert_eq!(items[0].category, Category::UninstallEntry);
+        assert_eq!(items[0].reason, Reason::UninstallEntryBroken);
+        assert!(items[0].certain);
+    }
+
+    #[test]
+    fn developer_caches_are_offered_as_review_only_caches() {
+        let s = Sandbox::new("orphans-dev-cache");
+        let roots = s.roots();
+        let npm_dir = roots.local.join("npm-cache");
+        s.dir(r"Profile\Local\npm-cache\_cacache");
+        s.file(r"Profile\Local\npm-cache\_cacache\content-v2");
+        let cargo_cache = roots.profile.join(".cargo").join("registry").join("cache");
+        s.dir(r"Profile\.cargo\registry\cache\index.crates.io");
+        s.file(r"Profile\.cargo\registry\cache\index.crates.io\serde-1.0.0.crate");
+        let cargo_src = roots.profile.join(".cargo").join("registry").join("src");
+        s.dir(r"Profile\.cargo\registry\src\index.crates.io\serde-1.0.0");
+        s.file(r"Profile\.cargo\registry\src\index.crates.io\serde-1.0.0\lib.rs");
+        let report = scan(&[], &roots);
+
+        let npm = report
+            .items
+            .iter()
+            .find(|item| matches!(&item.target, Target::Dir { path } if Path::new(path) == npm_dir))
+            .expect("npm cache should be offered");
+        assert_eq!(npm.category, Category::DevCache);
+        assert_eq!(npm.reason, Reason::DevCache);
+        assert_eq!(npm.label, "npm");
+        assert!(!npm.certain, "a cache is never preselected");
+        assert!(npm.size_kb > 0);
+
+        let cargo: Vec<_> = report
+            .items
+            .iter()
+            .filter(|item| {
+                matches!(&item.target, Target::Dir { path } if Path::new(path) == cargo_cache || Path::new(path) == cargo_src)
+            })
+            .collect();
+        assert_eq!(cargo.len(), 2, "Cargo registry cache and sources are listed: {cargo:?}");
+        assert!(cargo.iter().all(|item| item.category == Category::DevCache && item.reason == Reason::DevCache && !item.certain));
+        assert!(cargo.iter().all(|item| item.size_kb > 0));
+        assert!(
+            !report
+                .items
+                .iter()
+                .any(|item| item.category == Category::Folder && matches!(&item.target, Target::Dir { path } if Path::new(path) == npm_dir)),
+            "the generic folder scan must not duplicate a known cache"
+        );
     }
 }

@@ -53,6 +53,7 @@ function onFocusOut(e: FocusEvent) {
       aria-haspopup="listbox"
       :aria-expanded="open"
       :disabled="disabled"
+      :title="current?.label"
       @click="toggle"
       @keydown="onKey"
     >

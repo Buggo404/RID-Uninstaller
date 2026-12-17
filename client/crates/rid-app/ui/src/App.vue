@@ -7,7 +7,7 @@ import { actionItems, jump, report } from "./actions";
 import AiDialog from "./AiDialog.vue";
 import { type LaunchRequest, api, formatSize, targetText } from "./api";
 import HistoryDialog from "./HistoryDialog.vue";
-import { lang, locales, t } from "./i18n";
+import { type MsgKey, lang, locales, t } from "./i18n";
 import LeftoversView from "./LeftoversView.vue";
 import MenuList, { type MenuItem } from "./MenuList.vue";
 import { prefs, resetColumns } from "./prefs";
@@ -22,6 +22,7 @@ import {
   inv,
   job,
   leftovers,
+  orphanCategories,
   orphanTotalKb,
   recentCount,
   refresh,
@@ -217,6 +218,10 @@ async function checkUpdate(manual: boolean) {
 
 const counts = computed(() => Object.fromEntries(categories.map((c) => [c.id, inv.value.apps.filter((a) => a.category === c.id).length])));
 const moreItems = computed<MenuItem[]>(() => menus.value.map((m) => ({ label: m.label, children: m.items, disabled: !m.items.length })));
+const orphanGroups = computed(() => [
+  { value: "all" as const, label: t("or.all") },
+  ...orphanCategories.map((category) => ({ value: category, label: t(`oc.${category}` as MsgKey) })),
+]);
 const title = computed(() => {
   if (view.value === "startup") return t("tb.startup");
   if (view.value === "updates") return t("nav.updates");
@@ -469,6 +474,7 @@ onUnmounted(() => removeEventListener("keydown", onKey));
         </button>
         <h1 data-tauri-drag-region>{{ title }}</h1>
         <RSelect v-if="view === 'startup'" v-model="startup.group" class="header-select" :options="startupGroups.map((g) => ({ value: g, label: t(`st.${g}`) }))" />
+        <RSelect v-if="view === 'leftovers'" v-model="leftovers.group" class="header-select" :options="orphanGroups" />
         <span class="spacer drag" data-tauri-drag-region></span>
         <div class="search">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10zM14 14l-3.5-3.5" /></svg>

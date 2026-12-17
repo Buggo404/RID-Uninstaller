@@ -1,6 +1,17 @@
 import { listen } from "@tauri-apps/api/event";
 import { computed, reactive, ref } from "vue";
-import { type App, type Category, type Inventory, type Orphan, type StartupItem, type TraceRecord, type UpdateItem, type UpgradeResult, api } from "./api";
+import {
+  type App,
+  type Category,
+  type Inventory,
+  type Orphan,
+  type OrphanCategory,
+  type StartupItem,
+  type TraceRecord,
+  type UpdateItem,
+  type UpgradeResult,
+  api,
+} from "./api";
 import { prefs } from "./prefs";
 
 // shortcut: a fixed window of days, make it a preference if people ask for another.
@@ -159,6 +170,21 @@ export function start(mode: JobMode) {
   if (selection.value.length) job.value = { mode, apps: selection.value };
 }
 
+/** Display order of the leftover groups; mirrored by the backend sort. */
+export const orphanCategories: OrphanCategory[] = [
+  "shortcut",
+  "startup",
+  "task",
+  "service",
+  "uninstall_entry",
+  "folder",
+  "registry",
+  "store_data",
+  "steam",
+  "msi_cache",
+  "dev_cache",
+];
+
 /** Global leftover scan: remnants of programs that are no longer installed. */
 export const leftovers = reactive({
   items: [] as Orphan[],
@@ -167,6 +193,8 @@ export const leftovers = reactive({
   scanned: false,
   durationMs: 0,
   scannedRoots: 0,
+  /** Which group the list shows; `all` shows every group. */
+  group: "all" as OrphanCategory | "all",
 });
 
 /** Ticked leftovers, kept here so switching views does not lose the selection. */
@@ -179,14 +207,19 @@ export async function refreshOrphans() {
   leftovers.scanning = true;
   try {
     const report = await api.scanOrphans();
+    const first = !leftovers.scanned;
+    const before = new Set(orphanChecked);
     leftovers.items = report.items;
     leftovers.warnings = report.warnings;
     leftovers.durationMs = report.duration_ms;
     leftovers.scannedRoots = report.scanned_roots;
     leftovers.scanned = true;
-    // Only structural breakage is ticked by default; everything else is reviewed first.
+    // Only broken references are ticked on the first scan; later scans keep the selection
+    // of rows that still exist, so a failed removal stays ticked for another try.
     orphanChecked.clear();
-    for (const item of report.items) if (item.certain) orphanChecked.add(item.id);
+    for (const item of report.items) {
+      if (first ? item.certain : before.has(item.id)) orphanChecked.add(item.id);
+    }
   } finally {
     leftovers.scanning = false;
   }

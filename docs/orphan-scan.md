@@ -1,10 +1,11 @@
 # Global leftover scan (Restos / Leftovers)
 
-The **Leftovers** section in the Tools menu answers a different question from the existing
-per-program leftover scan. After an uninstall, RID knows which program was removed and looks for
-its folders, registry keys, shortcuts and services. The global scan has no such anchor: it has to
-find what is left of *any* program that is no longer installed, including old data folders
-abandoned a long time ago.
+The **Leftovers** section in the sidebar's Tools group answers a different question from the
+existing per-program leftover scan. After an uninstall, RID knows which program was removed and
+looks for its folders, registry keys, shortcuts and services. The global scan has no such anchor:
+it has to find what is left of *any* program that is no longer installed, including old data
+folders abandoned a long time ago, plus regenerable download/build caches left by programming
+tools.
 
 This document records the research behind this feature, the safety model, the exact categories and
 the limits. The implementation lives in [`client/crates/rid-core/src/orphans.rs`](../client/crates/rid-core/src/orphans.rs),
@@ -52,12 +53,23 @@ installed path; an unowned product sibling can then be offered without offering 
 itself. Layered data (for example `Godot\app_userdata\<Game>` or `LocalLow\Vendor\Game`) is
 skipped when a descendant folder is claimed by an installed product.
 
+Developer caches use a fixed list of default Windows locations rather than name matching. Only
+the cache subfolders of each tool are examined: npm (`Local\npm-cache`), pnpm (`Local\pnpm\store`,
+`Local\pnpm-store` and `Local\pnpm-cache`), Yarn (`Local\Yarn\Cache` and `Local\Yarn\Berry\cache`), Bun
+(`~/.bun/install/cache`), Cargo (`~/.cargo/registry/cache`, `~/.cargo/registry/src`, `~/.cargo/git`),
+Rustup (`~/.rustup/downloads`, `~/.rustup/tmp`), pip (`Local\pip\Cache`), Go (`Local\go-build`), NuGet
+(`~/.nuget/packages`, `Local\NuGet\v3-cache`), Gradle (`~/.gradle/caches`), Maven (`~/.m2/repository`),
+Playwright (`Local\ms-playwright`) and Composer (`Local\Composer`). Toolchains, global package installs
+(Cargo's bin, npm global packages) and project-local folders such as `node_modules` or `target` are never
+offered.
+
 ## Categories and default selection
 
 Each finding has a category, a reason, a 0-100 score and a `certain` flag. **Only structural
 breakage and old empty folders can reach a high score; only broken references are preselected.**
-Folders (including empty ones), registry keys, Store data, Steam folders and installer cache are
-always unchecked by default for review.
+Folders (including empty ones), registry keys, Store data, Steam folders, installer cache and
+developer caches are always unchecked by default for review. The header category selector filters
+the list by group; removal only touches rows that the current group and search show.
 
 | Category | Reason | When it is offered | Default ticked | Score |
 | --- | --- | --- | --- | --- |
@@ -73,6 +85,7 @@ always unchecked by default for review.
 | Store data | `store_data_unregistered` | `Local\Packages\<Name>_<publisherId>` whose family is not in the registered package repository, with system-package prefixes excluded. Skipped if the package list is empty. | No | 65 / 80 / 90 |
 | Steam | `steam_folder_unowned` | Folder under any Steam library `steamapps\common` that no `appmanifest_*.acf` install directory names, excluding shared Steam folders. | No | 65 / 80 / 90 |
 | Installer cache | `msi_cache_orphan` | `ProgramData\Package Cache\{GUID}[v...]` whose GUID is not referenced by any Uninstall key/value, not a packed product record under Windows Installer Products/UserData, and passes safety. Skipped if the registry could not be fully read. | No | 85 |
+| Programming cache | `dev_cache` | Existing folder in the fixed default cache locations above that passes resolution and safety; cache contents are regenerable by the tool. | No | 90 |
 
 A finding is never produced when a probe fails with access denied or an I/O error other than
 "not found": unreadable is treated as unknown, not missing.
@@ -100,33 +113,42 @@ A finding is never produced when a probe fails with access denied or an I/O erro
 ## Deliberate limits
 
 - No large-file, duplicate-file, old-installer-in-Downloads or general junk scanning; the feature
-  is about program remnants and abandoned program folders.
+  is about program remnants, abandoned program folders and regenerable tool caches.
 - No Store package uninstall or Windows Update/driver cache cleanup.
-- No full-drive walk; only the standard known roots and registered Steam libraries are inspected.
-  Network/removable drives are not treated as present fixed drives.
+- No full-drive walk; only the standard known roots, registered Steam libraries and the fixed
+  default developer-cache locations above are inspected. Network/removable drives are not treated
+  as present fixed drives. Custom cache paths configured through environment variables
+  (`CARGO_HOME`, `NPM_CONFIG_CACHE`, `PNPM_HOME`, `GOCACHE`, ...) are not followed.
 - User profile roots, Documents, Downloads, Desktop and the Start Menu themselves are never offered;
   only certain entries inside Start Menu/Desktop (shortcuts) are candidates.
 - Folder contents that look like documents are counted and shown; any non-empty folder stays
   review-only regardless of score. Game saves and other unknown user data are not auto-deleted.
 - UserAssist/BAM, Ludusavi manifests and per-item persisted ignore lists are not implemented in this
-  iteration. The UI keeps the ticked set while switching views but resets it on rescan.
+  iteration. The UI keeps the ticked set while switching views and across rescans for rows that
+  still exist, so a failed removal stays ticked for retrying.
 - HKLM top-level vendor keys are not heuristically swept; the per-program scanner and rules cover
   them with product evidence, and broken MSI/uninstall/service/task findings still reach HKLM.
 - The generic Scan Again button rescans the machine; there is no background watcher.
 
 ## Verification
 
-- `cargo test -p rid-core orphans` (8 tests) covers token claims, package/opaque names, cache GUID
+- `cargo test -p rid-core orphans` (10 tests) covers token claims, package/opaque names, cache GUID
   parsing, folder scoring (recency/staleness/empty/executables/history), installed-owner exclusion,
-  vendor container descent, empty-folder review-only behavior and a real Startup-folder broken
-  shortcut.
+  vendor container descent, empty-folder review-only behavior, a real Startup-folder broken
+  shortcut, broken uninstall entries surviving the allowed-target filter, and developer caches
+  (npm and Cargo paths offered review-only and not duplicated as generic folders).
 - `safety::tests::scheduled_task_paths_are_checked` covers task-path allow/deny cases;
   `ops::tests::orphan_scan_targets_go_through_quarantine_and_restore` removes a scan finding
   through the quarantine and restores it.
-- `pnpm build` (vue-tsc + Vite) type-checks and builds the new window and all five languages;
+- The full `cargo test -p rid-core` suite reports 95 passed and 1 pre-existing failure:
+  `ops::tests::purging_a_batch_with_a_file_in_use_leaves_nothing_behind_in_quarantine` fails on
+  an unelevated shell because scheduling delay-until-reboot deletion needs the privilege; the
+  same failure occurs on the base commit.
+- `vue-tsc --noEmit` and `vite build` succeed for the window and all five languages;
   `cargo check -p rid-cli` and `cargo check -p rid-app` succeed.
-- A real Tauri window smoke run on 2026-12-17 clicked **Tools -> Restos**, auto-scanned 15 roots in
-  about 1.2 seconds and listed 126 review-only candidates; ticking a row changed the action to
-  "Remove selected (1)", unticking returned it to (0), and **Scan again** completed in about 0.7
-  seconds. No broken references were preselected on that machine because earlier manual cleanup
-  had already removed them.
+- A real Tauri window smoke run on 2026-12-17 opened **Restos** in Spanish and auto-scanned 29
+  locations in about 12 seconds, listing 140 review-only candidates (26.66 GB). The new category
+  selector filtered **Cachés de programación** down to 14 rows (Gradle, npm, Bun, Maven, Cargo,
+  pip, Playwright, Go, pnpm, ...), all unchecked and showing the regenerable-cache note; an empty
+  category showed "No hay restos en esta categoría." No deletion was performed in the smoke run;
+  quarantine removal and restore are covered by the ops test above.
