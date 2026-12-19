@@ -150,7 +150,9 @@ onMounted(() => {
         <template v-else>
           <div v-for="g in groups" :key="g.category" class="orphan-group">
             <label class="check orphan-group-head">
+              <!-- Review-only groups are ticked item by item: one click must not take a whole category of guesses. -->
               <input
+                v-if="g.items.every((o) => o.certain)"
                 type="checkbox"
                 :checked="g.all"
                 :indeterminate="g.some && !g.all"

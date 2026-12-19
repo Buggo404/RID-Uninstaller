@@ -135,6 +135,7 @@ struct FolderStats {
     newest: Option<u64>,
     contains_executable: bool,
     entries: u64,
+    files: u64,
     readable: bool,
 }
 
@@ -535,6 +536,7 @@ fn inspect_folder(path: &Path) -> Option<FolderStats> {
             if meta.is_dir() {
                 stack.push(entry.path());
             } else {
+                stats.files += 1;
                 stats.bytes = stats.bytes.saturating_add(meta.len());
                 let p = entry.path();
                 if is_document(&p) {
@@ -620,6 +622,12 @@ fn measure_folders(
                     continue;
                 }
                 let Some(stats) = inspect_folder(&candidate.path) else { continue };
+                // shortcut: only installer-cache folders without files are offered, because a bundle names
+                // its package folders by its own id rather than the product code (Windows SDK, Visual C++);
+                // read the product code from the .msi inside if the full ones are worth offering.
+                if candidate.kind == FolderKind::MsiCache && stats.files > 0 {
+                    continue;
+                }
                 let name = leaf_label(&candidate.path);
                 let history = match candidate.kind {
                     FolderKind::General => {
@@ -690,7 +698,8 @@ fn collect_shortcuts(roots: &Roots, index: &mut Index, raw: &mut Vec<Structural>
     for lnk in links_found {
         let label = stem_label(&lnk);
         if let Some(code) = links::msi_product(&lnk) {
-            if !index.msi_products.contains(&code.to_ascii_lowercase()) {
+            // An advertised product has no uninstall entry yet is still registered: its shortcut installs it on demand.
+            if !index.msi_products.contains(&code.to_ascii_lowercase()) && product_record_exists(&code) == Ok(false) {
                 raw.push(Structural {
                     target: Target::File { path: lnk.to_string_lossy().into_owned() },
                     label,
@@ -1849,5 +1858,20 @@ mod tests {
                 .any(|item| item.category == Category::Folder && matches!(&item.target, Target::Dir { path } if Path::new(path) == npm_dir)),
             "the generic folder scan must not duplicate a known cache"
         );
+    }
+
+    #[test]
+    fn only_installer_cache_folders_without_files_are_offered() {
+        let s = Sandbox::new("orphans-msi-cache");
+        let roots = s.roots();
+        // Named like a bundle's package folder, whose id is not a product code; the cabinets may serve an installed product's repair.
+        let full = s.dir(r"ProgramData\Package Cache\{2BBE2DFA-6106-03E7-2F10-974C16AF6F63}v10.1.26100.8249");
+        s.file(r"ProgramData\Package Cache\{2BBE2DFA-6106-03E7-2F10-974C16AF6F63}v10.1.26100.8249\Installers\a.cab");
+        let empty = s.dir(r"ProgramData\Package Cache\{19AB4ED7-05CC-4497-9935-AF829093B5CE}v3.14.4150.0\Installers");
+        let empty = empty.parent().unwrap().to_path_buf();
+        let report = scan(&[], &roots);
+        let offered = |p: &Path| report.items.iter().any(|item| item.category == Category::MsiCache && matches!(&item.target, Target::Dir { path } if Path::new(path) == p));
+        assert!(offered(&empty), "{:?}", report.items.iter().map(|i| &i.target).collect::<Vec<_>>());
+        assert!(!offered(&full));
     }
 }

@@ -426,7 +426,7 @@ onUnmounted(() => removeEventListener("keydown", onKey));
       <button type="button" class="nav" :class="{ active: view === 'leftovers' }" :title="tip(t('nav.leftovers'))" @click="view = 'leftovers'">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="glyphs.leftovers" /></svg>
         <span class="nav-text">{{ t("nav.leftovers") }}</span>
-        <span class="count">{{ leftovers.items.length || "" }}</span>
+        <span class="count">{{ leftovers.items.filter((o) => o.certain).length || "" }}</span>
       </button>
       <button type="button" class="nav" :title="tip(t('cat.trace'))" @click="tracing = {}">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="glyphs.trace" /></svg>

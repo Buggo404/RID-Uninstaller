@@ -153,25 +153,22 @@ fn exec_task(task: &IRegisteredTask) -> windows::core::Result<Option<ExecTask>> 
         if count != 1 {
             return Ok(None);
         }
-        for i in 1..=count {
-            let action = actions.get_Item(i)?;
-            let mut kind = Default::default();
-            action.Type(&mut kind)?;
-            if kind != TASK_ACTION_EXEC {
-                return Ok(None);
-            }
-            let exec: IExecAction = action.cast()?;
-            let (mut exe, mut arguments) = (BSTR::new(), BSTR::new());
-            exec.Path(&mut exe)?;
-            let _ = exec.Arguments(&mut arguments);
-            return Ok(Some(ExecTask {
-                path: task.Path()?.to_string(),
-                name: task.Name()?.to_string(),
-                exe: exe.to_string(),
-                arguments: arguments.to_string(),
-            }));
+        let action = actions.get_Item(1)?;
+        let mut kind = Default::default();
+        action.Type(&mut kind)?;
+        if kind != TASK_ACTION_EXEC {
+            return Ok(None);
         }
-        Ok(None)
+        let exec: IExecAction = action.cast()?;
+        let (mut exe, mut arguments) = (BSTR::new(), BSTR::new());
+        exec.Path(&mut exe)?;
+        let _ = exec.Arguments(&mut arguments);
+        Ok(Some(ExecTask {
+            path: task.Path()?.to_string(),
+            name: task.Name()?.to_string(),
+            exe: exe.to_string(),
+            arguments: arguments.to_string(),
+        }))
     }
 }
 

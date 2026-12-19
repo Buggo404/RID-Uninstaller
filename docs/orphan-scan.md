@@ -69,11 +69,13 @@ Each finding has a category, a reason, a 0-100 score and a `certain` flag. **Onl
 breakage and old empty folders can reach a high score; only broken references are preselected.**
 Folders (including empty ones), registry keys, Store data, Steam folders, installer cache and
 developer caches are always unchecked by default for review. The header category selector filters
-the list by group; removal only touches rows that the current group and search show.
+the list by group; removal only touches rows that the current group and search show. Only a group
+made entirely of broken references has a tick-all box: review-only items are ticked one by one. The
+sidebar count is the number of broken references, not of everything listed.
 
 | Category | Reason | When it is offered | Default ticked | Score |
 | --- | --- | --- | --- | --- |
-| Shortcut | `broken_shortcut` | `.lnk` on a Start Menu or Desktop whose target is missing on a present fixed drive, is not under Windows, and is not inside a live owned folder; or an advertised MSI shortcut whose product is no longer installed. | Yes | 100 |
+| Shortcut | `broken_shortcut` | `.lnk` on a Start Menu or Desktop whose target is missing on a present fixed drive, is not under Windows, and is not inside a live owned folder; or an advertised MSI shortcut whose product Windows Installer has no record of (an advertised product has no uninstall entry but is still registered, and its shortcut installs it on demand). | Yes | 100 |
 | Startup | `startup_target_missing` | Run/RunOnce value or Startup-folder shortcut whose absolute executable is missing on a present fixed drive and not under Windows/owned paths. | Yes | 100 |
 | Scheduled task | `task_target_missing` | Non-Microsoft task with exactly one `Exec` action whose absolute executable is missing on a present fixed drive and not owned. Tasks with multiple actions or COM handlers are skipped. | Yes | 100 |
 | Service | `service_binary_missing` | Win32 own/share-process service (not a driver) whose absolute `ImagePath` binary is missing on a present fixed drive and not under Windows/owned paths. | Yes | 95 |
@@ -84,7 +86,7 @@ the list by group; removal only touches rows that the current group and search s
 | Registry | `registry_no_owner` | Top-level `HKCU\Software\<vendor>` or `HKCU\Software\WOW6432Node\<vendor>` key that no installed program/publisher claims and that passes the exclusion list. HKLM top-level keys are deliberately not swept blindly. | No | 50 |
 | Store data | `store_data_unregistered` | `Local\Packages\<Name>_<publisherId>` whose family is not in the registered package repository, with system-package prefixes excluded. Skipped if the package list is empty. | No | 65 / 80 / 90 |
 | Steam | `steam_folder_unowned` | Folder under any Steam library `steamapps\common` that no `appmanifest_*.acf` install directory names, excluding shared Steam folders. | No | 65 / 80 / 90 |
-| Installer cache | `msi_cache_orphan` | `ProgramData\Package Cache\{GUID}[v...]` whose GUID is not referenced by any Uninstall key/value, not a packed product record under Windows Installer Products/UserData, and passes safety. Skipped if the registry could not be fully read. | No | 85 |
+| Installer cache | `msi_cache_orphan` | `ProgramData\Package Cache\{GUID}[v...]` that holds no files, whose GUID is not referenced by any Uninstall key/value, not a packed product record under Windows Installer Products/UserData, and passes safety. Folders with files are not offered: a bundle (Windows SDK, Visual C++) names its package folders by its own id rather than the product code, so their cabinets may still serve an installed product's repair. Skipped if the registry could not be fully read. | No | 85 |
 | Programming cache | `dev_cache` | Existing folder in the fixed default cache locations above that passes resolution and safety; cache contents are regenerable by the tool. | No | 90 |
 
 A finding is never produced when a probe fails with access denied or an I/O error other than
