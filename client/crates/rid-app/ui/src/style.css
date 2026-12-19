@@ -373,7 +373,7 @@ a {
 
 .header-select {
   flex: none;
-  width: 132px;
+  width: clamp(132px, 19vw, 190px);
 }
 
 .status {
@@ -640,6 +640,134 @@ mark {
   color: var(--faint);
   text-align: center;
   line-height: 2.4;
+}
+
+/* Global leftover scan */
+
+.orphan-list {
+  padding: 0 12px 16px;
+}
+
+.orphan-group {
+  margin-top: 10px;
+}
+
+.orphan-group-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 34px;
+  padding: 0 6px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.orphan-group-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.orphan-group-head .count {
+  margin-left: auto;
+}
+
+.orphan-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 10px;
+  row-gap: 5px;
+  align-items: start;
+  padding: 9px 6px;
+  border-bottom: 1px solid var(--border);
+  border-radius: 6px;
+  transition: background-color 0.12s;
+}
+
+.orphan-row:hover {
+  background: var(--hover);
+}
+
+.orphan-row.active {
+  background: var(--active);
+}
+
+.orphan-check {
+  display: flex;
+  padding-top: 2px;
+}
+
+.orphan-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.orphan-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.orphan-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.orphan-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--faint);
+  font: 12px/1.4 "Cascadia Mono", Consolas, monospace;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.orphan-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.orphan-meta .chip {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.orphan-date {
+  color: var(--faint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.orphan-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.orphan-empty .progress {
+  width: min(240px, 80%);
+  margin: 16px auto 0;
+}
+
+.props dd .command {
+  display: inline-block;
+  padding: 4px 7px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* Detail panel */

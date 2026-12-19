@@ -7,7 +7,8 @@ import { actionItems, jump, report } from "./actions";
 import AiDialog from "./AiDialog.vue";
 import { type LaunchRequest, api, formatSize, targetText } from "./api";
 import HistoryDialog from "./HistoryDialog.vue";
-import { lang, locales, t } from "./i18n";
+import { type MsgKey, lang, locales, t } from "./i18n";
+import LeftoversView from "./LeftoversView.vue";
 import MenuList, { type MenuItem } from "./MenuList.vue";
 import { prefs, resetColumns } from "./prefs";
 import PrefsDialog from "./PrefsDialog.vue";
@@ -20,8 +21,12 @@ import {
   filter,
   inv,
   job,
+  leftovers,
+  orphanCategories,
+  orphanTotalKb,
   recentCount,
   refresh,
+  refreshOrphans,
   refreshStartup,
   refreshUpdates,
   rows,
@@ -103,6 +108,7 @@ const glyphs = {
   sidebar: "M4 5h16v14H4z M9.5 5v14",
   details: "M4 5h16v14H4z M14.5 5v14",
   quarantine: "M4 8h16v11H4z M3 4h18v4H3z M10 12h4",
+  leftovers: "M12 4l8 4-8 4-8-4z M4 12l8 4 8-4 M4 16l8 4 8-4",
   bug: "M9 7a3 3 0 0 1 6 0 M7 10h10v5a5 5 0 0 1-10 0z M12 10v10 M3 13h4 M17 13h4 M4.5 7.5L7 10 M19.5 7.5L17 10 M4.5 20L7.5 17.5 M19.5 20l-3-2.5",
   github:
     "M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.1.79-.25.79-.56v-2.17c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.19-3.08-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.08 0 4.41-2.69 5.38-5.25 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z",
@@ -212,9 +218,14 @@ async function checkUpdate(manual: boolean) {
 
 const counts = computed(() => Object.fromEntries(categories.map((c) => [c.id, inv.value.apps.filter((a) => a.category === c.id).length])));
 const moreItems = computed<MenuItem[]>(() => menus.value.map((m) => ({ label: m.label, children: m.items, disabled: !m.items.length })));
+const orphanGroups = computed(() => [
+  { value: "all" as const, label: t("or.all") },
+  ...orphanCategories.map((category) => ({ value: category, label: t(`oc.${category}` as MsgKey) })),
+]);
 const title = computed(() => {
   if (view.value === "startup") return t("tb.startup");
   if (view.value === "updates") return t("nav.updates");
+  if (view.value === "leftovers") return t("nav.leftovers");
   return category.value === "recent" ? t("cat.recent", recentCount.value) : t(`cat.${category.value}`);
 });
 
@@ -224,7 +235,9 @@ function show(c: ListCategory) {
 }
 
 const refreshing = ref(false);
-const busy = computed(() => refreshing.value || (view.value === "updates" && upgrades.loading));
+const busy = computed(
+  () => refreshing.value || (view.value === "updates" && upgrades.loading) || (view.value === "leftovers" && leftovers.scanning),
+);
 async function reload() {
   if (busy.value) return;
   refreshing.value = true;
@@ -232,6 +245,7 @@ async function reload() {
   const turn = new Promise((done) => setTimeout(done, 600));
   try {
     if (view.value === "updates") await refreshUpdates();
+    else if (view.value === "leftovers") await refreshOrphans();
     else await (view.value === "startup" ? refreshStartup() : refresh());
   } catch (e) {
     report(e);
@@ -409,6 +423,11 @@ onUnmounted(() => removeEventListener("keydown", onKey));
         <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="glyphs.startup" /></svg>
         <span class="nav-text">{{ t("tb.startup") }}</span>
       </button>
+      <button type="button" class="nav" :class="{ active: view === 'leftovers' }" :title="tip(t('nav.leftovers'))" @click="view = 'leftovers'">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="glyphs.leftovers" /></svg>
+        <span class="nav-text">{{ t("nav.leftovers") }}</span>
+        <span class="count">{{ leftovers.items.length || "" }}</span>
+      </button>
       <button type="button" class="nav" :title="tip(t('cat.trace'))" @click="tracing = {}">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="glyphs.trace" /></svg>
         <span class="nav-text">{{ t("cat.trace") }}</span>
@@ -455,6 +474,7 @@ onUnmounted(() => removeEventListener("keydown", onKey));
         </button>
         <h1 data-tauri-drag-region>{{ title }}</h1>
         <RSelect v-if="view === 'startup'" v-model="startup.group" class="header-select" :options="startupGroups.map((g) => ({ value: g, label: t(`st.${g}`) }))" />
+        <RSelect v-if="view === 'leftovers'" v-model="leftovers.group" class="header-select" :options="orphanGroups" />
         <span class="spacer drag" data-tauri-drag-region></span>
         <div class="search">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10zM14 14l-3.5-3.5" /></svg>
@@ -508,6 +528,7 @@ onUnmounted(() => removeEventListener("keydown", onKey));
 
       <UninstallerView v-if="view === 'uninstaller'" ref="uninstaller" />
       <StartupView v-else-if="view === 'startup'" />
+      <LeftoversView v-else-if="view === 'leftovers'" />
       <UpdatesView v-else />
 
       <footer class="status" role="status">
@@ -519,6 +540,10 @@ onUnmounted(() => removeEventListener("keydown", onKey));
         <template v-else-if="view === 'updates'">
           <span>{{ upgrades.loading ? t("upd.checking") : t("upd.total", upgrades.items.length) }}</span>
           <span v-if="upgrades.warnings.length" :title="upgrades.warnings.join('\n')">{{ t("status.warnings", upgrades.warnings.length) }}</span>
+        </template>
+        <template v-else-if="view === 'leftovers'">
+          <span>{{ leftovers.scanning ? t("or.scanning") : t("or.total", leftovers.items.length, formatSize(orphanTotalKb) || "0 KB") }}</span>
+          <span v-if="leftovers.warnings.length" :title="leftovers.warnings.join('\n')">{{ t("status.warnings", leftovers.warnings.length) }}</span>
         </template>
         <span v-else>{{ t("st.total", startup.items.length, startup.items.filter((i) => i.status === "running").length) }}</span>
       </footer>

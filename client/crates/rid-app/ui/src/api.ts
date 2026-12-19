@@ -103,6 +103,8 @@ export const api = {
   upgradeRun: (updates: UpdateItem[]) => invoke<UpgradeResult[]>("upgrade_run", { updates }),
   uninstallCancel: () => invoke<void>("uninstall_cancel"),
   scanLeftovers: (ids: string[]) => invoke<Leftover[]>("scan_leftovers", { ids }),
+  scanOrphans: () => invoke<OrphanReport>("scan_orphans"),
+  removeOrphans: (targets: Target[], permanent: boolean) => invoke<Report>("remove_orphans", { targets, permanent }),
   processes: (ids: string[]) => invoke<Proc[]>("processes", { ids }),
   killProcesses: (ids: string[], pids: number[]) => invoke<string[]>("kill_processes", { ids, pids }),
   removeLeftovers: (label: string, ids: string[], targets: Target[], permanent: boolean) =>
@@ -209,7 +211,8 @@ export type Target =
   | { kind: "file"; path: string }
   | { kind: "reg_key"; key: string }
   | { kind: "reg_value"; key: string; name: string }
-  | { kind: "service"; name: string };
+  | { kind: "service"; name: string }
+  | { kind: "task"; path: string };
 
 export type Evidence =
   | "install_location"
@@ -230,6 +233,58 @@ export interface Leftover {
   certain: boolean;
   size_kb: number;
   documents: number;
+}
+
+export type OrphanCategory =
+  | "shortcut"
+  | "startup"
+  | "task"
+  | "service"
+  | "uninstall_entry"
+  | "folder"
+  | "registry"
+  | "store_data"
+  | "steam"
+  | "msi_cache"
+  | "dev_cache";
+
+export type OrphanReason =
+  | "broken_shortcut"
+  | "startup_target_missing"
+  | "task_target_missing"
+  | "service_binary_missing"
+  | "uninstall_entry_broken"
+  | "folder_empty"
+  | "folder_no_owner"
+  | "folder_previous_program"
+  | "registry_no_owner"
+  | "store_data_unregistered"
+  | "steam_folder_unowned"
+  | "msi_cache_orphan"
+  | "dev_cache";
+
+export interface Orphan {
+  id: string;
+  target: Target;
+  label: string;
+  category: OrphanCategory;
+  reason: OrphanReason;
+  /** Selected by default: only broken references are preselected. */
+  certain: boolean;
+  /** 0..100 confidence that nothing installed or alive owns this item. */
+  score: number;
+  size_kb: number;
+  documents: number;
+  last_modified: string | null;
+  related: string | null;
+  contains_executable: boolean;
+}
+
+export interface OrphanReport {
+  items: Orphan[];
+  warnings: string[];
+  scanned_roots: number;
+  duration_ms: number;
 }
 
 export interface Proc {
@@ -255,6 +310,7 @@ export function targetText(t: Target): string {
   if (t.kind === "dir" || t.kind === "file") return t.path;
   if (t.kind === "reg_key") return t.key;
   if (t.kind === "reg_value") return `${t.key} → ${t.name}`;
+  if (t.kind === "task") return t.path;
   return t.name;
 }
 

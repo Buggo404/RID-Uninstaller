@@ -319,6 +319,30 @@ pub fn check_value(key: &str) -> Result<(), Denied> {
     }
 }
 
+/// May the scheduled task at `path` be removed? The path is the full Task Scheduler path,
+/// starting with a backslash (`\Vendor\Name`); Windows' own \Microsoft tasks are off limits.
+pub fn check_task(path: &str) -> Result<(), Denied> {
+    let Some(relative) = path.strip_prefix('\\') else { return Err(Denied::Malformed) };
+    if relative.is_empty() || relative.len() > 1024 {
+        return Err(Denied::Malformed);
+    }
+    let lower = relative.to_lowercase();
+    if lower == "microsoft" || lower.starts_with("microsoft\\") {
+        return Err(Denied::Protected);
+    }
+    for part in relative.split('\\') {
+        if part.is_empty()
+            || part == "."
+            || part == ".."
+            || part.ends_with(['.', ' '])
+            || part.chars().any(|c| c.is_control() || matches!(c, '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        {
+            return Err(Denied::Malformed);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -535,6 +559,19 @@ pub(crate) mod tests {
             r"HKCU\Environment",
         ] {
             assert_eq!(check_key_traced(bad), Err(Denied::Protected), "{bad}");
+        }
+    }
+
+    #[test]
+    fn scheduled_task_paths_are_checked() {
+        for ok in [r"\Seelen\Seelen UI Service", r"\Vendor\Updater", r"\7-Zip\Update"] {
+            assert_eq!(check_task(ok), Ok(()), "{ok}");
+        }
+        for bad in [r"\Microsoft\Windows\Defrag", r"\Microsoft", r"\microsoft\X"] {
+            assert_eq!(check_task(bad), Err(Denied::Protected), "{bad}");
+        }
+        for bad in ["", r"Microsoft\Windows\Defrag", r"Seelen\Service", r"\", r"\\X", r"\Vendor\\X", r"\Vendor\..\X", r"\Vendor\a:b", r"\Vendor\bad*name"] {
+            assert_eq!(check_task(bad), Err(Denied::Malformed), "{bad}");
         }
     }
 

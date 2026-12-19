@@ -16,7 +16,7 @@ use winreg::{RegKey, RegValue};
 
 use crate::safety::{self, Roots, norm, within};
 use crate::scan::Target;
-use crate::paths;
+use crate::{paths, tasks};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const QUARANTINE: &str = "RidQuarantine";
@@ -29,6 +29,8 @@ enum Stored {
     RegKey { key: String, file: String },
     RegValue { key: String, name: String, vtype: u32, data: Vec<u8> },
     Service { name: String, file: String },
+    /// `file` is the task's XML export, kept next to the manifest.
+    Task { path: String, file: String },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -72,6 +74,15 @@ fn run(exe: &str, args: &[&str]) -> io::Result<()> {
     let out = Command::new(system32(exe)).args(args).creation_flags(CREATE_NO_WINDOW).output()?;
     if out.status.success() {
         Ok(())
+    } else {
+        Err(io::Error::other(format!("{exe} failed: {}", String::from_utf8_lossy(&out.stderr).trim())))
+    }
+}
+
+fn run_output(exe: &str, args: &[&str]) -> io::Result<Vec<u8>> {
+    let out = Command::new(system32(exe)).args(args).creation_flags(CREATE_NO_WINDOW).output()?;
+    if out.status.success() {
+        Ok(out.stdout)
     } else {
         Err(io::Error::other(format!("{exe} failed: {}", String::from_utf8_lossy(&out.stderr).trim())))
     }
@@ -284,6 +295,24 @@ impl Removal<'_> {
         self.items.push(Stored::Service { name: name.into(), file });
         Ok("stopped and deleted".into())
     }
+
+    /// Backs up the task's XML and unregisters it. The XML lives under the Windows Tasks folder,
+    /// which only an elevated process can read; `schtasks` is the fallback.
+    fn task(&mut self, path: &str) -> io::Result<String> {
+        safety::check_task(path).map_err(io::Error::other)?;
+        let relative = path.trim_start_matches('\\');
+        let xml = self.roots.windows.join("System32").join("Tasks").join(relative);
+        let file = format!("{}.xml", self.items.len());
+        let dest = self.dir.join(&file);
+        let bytes = fs::read(&xml).or_else(|_| run_output("schtasks.exe", &["/Query", "/TN", relative, "/XML"]))?;
+        fs::write(&dest, bytes)?;
+        if let Err(e) = tasks::delete(path) {
+            let _ = fs::remove_file(&dest);
+            return Err(e);
+        }
+        self.items.push(Stored::Task { path: path.into(), file });
+        Ok("exported and deleted".into())
+    }
 }
 
 /// Removes `targets`, each re-checked against the safety rules. `other_programs` are the
@@ -304,6 +333,7 @@ pub fn remove(label: &str, targets: &[Target], roots: &Roots, other_programs: &[
             Target::RegKey { key } => removal.reg_key(key),
             Target::RegValue { key, name } => removal.reg_value(key, name),
             Target::Service { name } => removal.service(name),
+            Target::Task { path } => removal.task(path),
         };
         let (ok, message) = match result {
             Ok(m) => (true, m),
@@ -384,6 +414,10 @@ pub fn restore(id: &str) -> io::Result<Vec<String>> {
             Stored::RegKey { file, .. } | Stored::Service { file, .. } => {
                 run("reg.exe", &["import", &dir.join(file).to_string_lossy(), "/reg:64"])
             }
+            Stored::Task { path, file } => run(
+                "schtasks.exe",
+                &["/Create", "/TN", path.trim_start_matches('\\'), "/XML", &dir.join(file).to_string_lossy(), "/F"],
+            ),
             Stored::RegValue { key, name, vtype, data } => split_key(key).and_then(|(root, path)| {
                 let (k, _) = root.create_subkey_with_flags(path, KEY_ALL_ACCESS | KEY_WOW64_64KEY)?;
                 k.set_raw_value(name, &RegValue { vtype: reg_type(*vtype), bytes: data.as_slice().into() })
@@ -395,6 +429,7 @@ pub fn restore(id: &str) -> io::Result<Vec<String>> {
                 Stored::RegKey { key, .. } => key.clone(),
                 Stored::RegValue { key, name, .. } => format!("{key} -> {name}"),
                 Stored::Service { name, .. } => format!("service {name}"),
+                Stored::Task { path, .. } => format!("task {path}"),
             };
             problems.push(format!("{what}: {e}"));
             remaining.push(item.clone());

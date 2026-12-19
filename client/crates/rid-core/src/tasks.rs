@@ -44,6 +44,15 @@ pub struct LogonTask {
     pub author: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct ExecTask {
+    /// Full path, e.g. `\Vendor\Updater`.
+    pub path: String,
+    pub name: String,
+    pub exe: String,
+    pub arguments: String,
+}
+
 fn fail(e: windows::core::Error) -> io::Error {
     io::Error::other(e.message())
 }
@@ -129,6 +138,80 @@ pub fn logon_tasks() -> io::Result<Vec<LogonTask>> {
     let mut out = Vec::new();
     // SAFETY: as above.
     unsafe { connect().and_then(|s| s.GetFolder(&BSTR::from("\\"))).and_then(|root| walk(&root, &mut out)) }.map_err(fail)?;
+    Ok(out)
+}
+
+/// The single program action of a task. Tasks with several actions or a COM handler are skipped:
+/// only an unambiguous executable path can be attributed to the executable being gone.
+fn exec_task(task: &IRegisteredTask) -> windows::core::Result<Option<ExecTask>> {
+    // SAFETY: COM calls on interfaces obtained from the service; collections are 1-based.
+    unsafe {
+        let definition = task.Definition()?;
+        let actions = definition.Actions()?;
+        let mut count = 0;
+        actions.Count(&mut count)?;
+        if count != 1 {
+            return Ok(None);
+        }
+        for i in 1..=count {
+            let action = actions.get_Item(i)?;
+            let mut kind = Default::default();
+            action.Type(&mut kind)?;
+            if kind != TASK_ACTION_EXEC {
+                return Ok(None);
+            }
+            let exec: IExecAction = action.cast()?;
+            let (mut exe, mut arguments) = (BSTR::new(), BSTR::new());
+            exec.Path(&mut exe)?;
+            let _ = exec.Arguments(&mut arguments);
+            return Ok(Some(ExecTask {
+                path: task.Path()?.to_string(),
+                name: task.Name()?.to_string(),
+                exe: exe.to_string(),
+                arguments: arguments.to_string(),
+            }));
+        }
+        Ok(None)
+    }
+}
+
+/// Windows' own maintenance tasks live under the root `\Microsoft` folder.
+fn windows_owned_task_path(path: &str) -> bool {
+    let lower = path.to_lowercase();
+    lower == r"\microsoft" || lower.starts_with(r"\microsoft\")
+}
+
+fn walk_exec(folder: &ITaskFolder, out: &mut Vec<ExecTask>) -> windows::core::Result<()> {
+    // SAFETY: as above.
+    unsafe {
+        // Windows' own maintenance tasks are not leftovers of an installed program.
+        if windows_owned_task_path(&folder.Path()?.to_string()) {
+            return Ok(());
+        }
+        if out.len() >= 5000 {
+            return Ok(());
+        }
+        let tasks = folder.GetTasks(TASK_ENUM_HIDDEN.0)?;
+        for i in 1..=tasks.Count()? {
+            // One unreadable task (broken XML, no access) must not hide the others.
+            if let Ok(Some(task)) = tasks.get_Item(&int(i)).and_then(|t| exec_task(&t)) {
+                out.push(task);
+            }
+        }
+        let folders = folder.GetFolders(0)?;
+        for i in 1..=folders.Count()? {
+            walk_exec(&folders.get_Item(&int(i))?, out)?;
+        }
+        Ok(())
+    }
+}
+
+/// Every non-Microsoft scheduled task with a single `Exec` action.
+pub fn exec_tasks() -> io::Result<Vec<ExecTask>> {
+    let _com = Com::init();
+    let mut out = Vec::new();
+    // SAFETY: as above.
+    unsafe { connect().and_then(|s| s.GetFolder(&BSTR::from("\\"))).and_then(|root| walk_exec(&root, &mut out)) }.map_err(fail)?;
     Ok(out)
 }
 

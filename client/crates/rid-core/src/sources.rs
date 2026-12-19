@@ -26,7 +26,7 @@ fn modified_date(path: &Path) -> Option<String> {
 
 /// The `"key"  "value"` pairs of a Valve KeyValues file, in order, nesting ignored.
 // shortcut: lines whose value contains an escaped quote are skipped; write a real parser if a game name needs one.
-fn vdf_pairs(text: &str) -> Vec<(String, String)> {
+pub(crate) fn vdf_pairs(text: &str) -> Vec<(String, String)> {
     text.lines()
         .filter_map(|line| {
             // `"key" <tabs> "value"` splits on quotes into ["", key, tabs, value, ""].
@@ -61,22 +61,35 @@ pub fn steam_manifest(app: &App) -> Option<PathBuf> {
     Some(steamapps.join(format!("appmanifest_{appid}.acf")))
 }
 
-fn steam() -> Vec<App> {
-    let root: Option<String> = RegKey::predef(HKEY_LOCAL_MACHINE)
+fn steam_root() -> Option<PathBuf> {
+    let root: String = RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey(r"SOFTWARE\WOW6432Node\Valve\Steam")
         .and_then(|k| k.get_value("InstallPath"))
         .or_else(|_| RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"Software\Valve\Steam").and_then(|k| k.get_value("SteamPath")))
-        .ok();
-    let Some(root) = root.map(PathBuf::from) else { return Vec::new() };
-    let exe = root.join("steam.exe");
+        .ok()?;
+    let path = PathBuf::from(root);
+    path.is_dir().then_some(path)
+}
+
+/// Steam libraries from libraryfolders.vdf, plus the Steam folder itself when it is not listed.
+pub(crate) fn steam_libraries() -> Vec<PathBuf> {
+    let Some(root) = steam_root() else { return Vec::new() };
     let mut libraries: Vec<PathBuf> = fs::read_to_string(root.join("steamapps").join("libraryfolders.vdf"))
-        .map(|text| vdf_pairs(&text).into_iter().filter(|(k, _)| k == "path").map(|(_, v)| PathBuf::from(v)).collect())
+        .map(|text| vdf_pairs(&text).into_iter().filter(|(k, _)| k.eq_ignore_ascii_case("path")).map(|(_, v)| PathBuf::from(v)).collect())
         .unwrap_or_default();
-    if libraries.is_empty() {
+    if libraries.iter().all(|l| l.to_string_lossy().to_lowercase() != root.to_string_lossy().to_lowercase()) {
         libraries.push(root);
     }
+    let mut seen = std::collections::HashSet::new();
+    libraries.retain(|l| seen.insert(l.to_string_lossy().to_lowercase()));
+    libraries
+}
+
+fn steam() -> Vec<App> {
+    let Some(root) = steam_root() else { return Vec::new() };
+    let exe = root.join("steam.exe");
     let mut apps = Vec::new();
-    for library in libraries {
+    for library in steam_libraries() {
         for entry in fs::read_dir(library.join("steamapps")).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().to_lowercase();
             if name.starts_with("appmanifest_") && name.ends_with(".acf") {
