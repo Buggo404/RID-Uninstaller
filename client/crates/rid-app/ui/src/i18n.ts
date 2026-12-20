@@ -1990,7 +1990,7 @@ const ru: Record<keyof typeof en, string> = {
   "or.registry_no_owner": "ключ реестра не принадлежит ни одной установленной программе",
   "or.store_data_unregistered": "данные неустановленного пакета Store",
   "or.steam_folder_unowned": "папка библиотеки Steam без установленной игры",
-  "or.msi_cache_orphan": "кэш Windows Installer, не используемый ни одним установленным продуктом",
+  "or.msi_cache_orphan": "кэш Windows Installer, не используемый ни одной установленной программой",
   "or.dev_cache": "пересоздаваемый кэш инструмента разработки",
   "oc.shortcut": "Ярлыки",
   "oc.startup": "Автозагрузка",
