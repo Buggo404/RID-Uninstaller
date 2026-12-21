@@ -75,7 +75,12 @@ mod tests {
     #[test]
     fn stores_reads_and_removes() {
         let target = format!("Rid Uninstaller/test-{}", std::process::id());
-        assert_eq!(get(&target).unwrap(), None);
+        // A session without a credential vault (a key-based SSH logon, a service) cannot store anything:
+        // there is nothing to test there.
+        match get(&target) {
+            Err(e) if e.to_string().contains("0x80070520") => return,
+            found => assert_eq!(found.unwrap(), None),
+        }
         set(&target, "sk-测试 key").unwrap();
         assert_eq!(get(&target).unwrap().as_deref(), Some("sk-测试 key"));
         set(&target, "second").unwrap();
