@@ -1978,7 +1978,7 @@ const ru: Record<keyof typeof en, string> = {
   "or.low": "Низкая",
   "or.copyPath": "Копировать путь",
   "or.resultTitle": "Удаление остатков",
-  "or.scanned": "Проверено %s расположений за %s мс",
+  "or.scanned": "Проверено расположений: %s. Время: %s мс",
   "or.broken_shortcut": "цель ярлыка отсутствует",
   "or.startup_target_missing": "запускает несуществующий файл",
   "or.task_target_missing": "задача планировщика запускает несуществующий файл",
