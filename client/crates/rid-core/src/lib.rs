@@ -7,6 +7,7 @@ pub const SERVER: &str = match option_env!("RID_SERVER") {
 
 pub mod ai;
 pub mod cmdline;
+pub mod elevation;
 pub mod facts;
 pub mod icons;
 pub mod installer;
@@ -17,6 +18,7 @@ pub mod names;
 pub mod ops;
 pub mod orphans;
 pub mod paths;
+pub mod pipe;
 pub mod procs;
 pub mod rules;
 pub mod safety;

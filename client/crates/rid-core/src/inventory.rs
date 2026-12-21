@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use windows::ApplicationModel::{Package, PackageSignatureKind};
 use windows::Management::Deployment::PackageManager;
 use windows::core::HSTRING;
-use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
-use winreg::{HKEY, RegKey};
+use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY};
+use winreg::RegKey;
 
 use crate::safety::{self, Roots};
 use crate::{cmdline, msi};
@@ -97,15 +97,17 @@ fn timed<T>(what: &str, work: impl FnOnce() -> T) -> T {
 
 fn registry_apps() -> (Vec<App>, Vec<String>) {
     let (mut apps, mut warnings) = (Vec::new(), Vec::new());
-    let roots: [(HKEY, &str, u32, &str, bool); 4] = [
-        (HKEY_LOCAL_MACHINE, "HKLM", KEY_WOW64_64KEY, UNINSTALL, false),
-        (HKEY_LOCAL_MACHINE, "HKLM", KEY_WOW64_32KEY, UNINSTALL, true),
-        (HKEY_CURRENT_USER, "HKCU", 0, UNINSTALL, false),
-        (HKEY_CURRENT_USER, "HKCU", 0, UNINSTALL_WOW, true),
+    let (user_hive, user_prefix) = crate::elevation::current_user_hive();
+    let machine = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let roots: [(&RegKey, &str, &str, u32, &str, bool); 4] = [
+        (&machine, "", "HKLM", KEY_WOW64_64KEY, UNINSTALL, false),
+        (&machine, "", "HKLM", KEY_WOW64_32KEY, UNINSTALL, true),
+        (&user_hive, &user_prefix, "HKCU", 0, UNINSTALL, false),
+        (&user_hive, &user_prefix, "HKCU", 0, UNINSTALL_WOW, true),
     ];
-    for (hive, hive_name, view, path, is_32bit) in roots {
+    for (hive, prefix, hive_name, view, path, is_32bit) in roots {
         // A missing root (HKCU WOW6432Node usually is) just means no programs there.
-        let Ok(root) = RegKey::predef(hive).open_subkey_with_flags(path, KEY_READ | view) else { continue };
+        let Ok(root) = hive.open_subkey_with_flags(format!("{prefix}{path}"), KEY_READ | view) else { continue };
         for key_name in root.enum_keys().flatten() {
             match root.open_subkey_with_flags(&key_name, KEY_READ | view) {
                 Ok(key) => apps.extend(registry_app(&key, hive_name, &key_name, is_32bit)),

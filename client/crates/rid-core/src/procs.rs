@@ -33,7 +33,7 @@ impl Drop for Handle {
     }
 }
 
-fn image_path(pid: u32) -> Option<String> {
+pub(crate) fn image_path(pid: u32) -> Option<String> {
     // SAFETY: `buf` is valid for `len` UTF-16 units; the handle is owned by `Handle`.
     unsafe {
         let process = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
