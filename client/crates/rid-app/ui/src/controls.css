@@ -706,7 +706,6 @@ input:is([type="checkbox"], [type="radio"]):disabled {
 
 .dialog.prefs {
   display: none;
-  container: prefs / inline-size;
   width: min(800px, calc(100vw - 32px));
   height: min(540px, calc(100vh - 32px));
   padding: 0;
@@ -762,9 +761,10 @@ input:is([type="checkbox"], [type="radio"]):disabled {
   padding: 20px 24px 6px;
 }
 
-.prefs-page-title {
+.dialog .prefs-page-title {
   margin: 0;
-  font-size: 15px;
+  color: var(--text);
+  font-size: 16px;
   font-weight: 600;
 }
 
@@ -939,7 +939,8 @@ input.switch[type="checkbox"]:checked::before {
   translate: 14px 0;
 }
 
-@container prefs (max-width: 640px) {
+/* The panel is the window's width less a margin, so the window's width decides. */
+@media (max-width: 700px) {
   .dialog.prefs[open] {
     grid-template-columns: minmax(0, 1fr);
   }
