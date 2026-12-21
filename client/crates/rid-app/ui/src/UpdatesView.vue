@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { report } from "./actions";
 import { SOURCES, type UpdateItem, api } from "./api";
 import { useColumns } from "./columns";
 import { t } from "./i18n";
 import { prefs } from "./prefs";
-import { filter, refreshUpdates, upgradeJob, upgradePackages, upgrades } from "./store";
+import { filter, refreshUpdates, spotlight, upgradeJob, upgradePackages, upgrades } from "./store";
 import TableHead from "./TableHead.vue";
 import { showMenu } from "./ui";
 
@@ -17,6 +17,22 @@ const cols = useColumns("updates", () => [
 ]);
 
 const chosen = ref(new Set<string>());
+const listEl = ref<HTMLElement>();
+/** The row the global search located. Only marked: ticking would choose it for installing. */
+const spotted = ref<string | null>(null);
+watch(
+  spotlight,
+  async (spot) => {
+    if (spot?.kind !== "update") return;
+    spotlight.value = null;
+    spotted.value = spot.id;
+    await nextTick();
+    listEl.value?.querySelector<HTMLElement>("tr.spot")?.scrollIntoView({ block: "center" });
+    listEl.value?.focus({ preventScroll: true });
+    setTimeout(() => spotted.value === spot.id && (spotted.value = null), 2400);
+  },
+  { immediate: true },
+);
 
 const rows = computed(() => {
   const q = filter.value.trim().toLowerCase();
@@ -47,13 +63,13 @@ function openContext(u: UpdateItem, e: MouseEvent) {
 }
 
 onMounted(() => {
-  if (!upgrades.items.length) refreshUpdates().catch(report);
+  if (!upgrades.checked && !upgrades.loading) refreshUpdates().catch(report);
 });
 </script>
 
 <template>
   <div class="body">
-    <section class="list" tabindex="0">
+    <section ref="listEl" class="list" tabindex="0">
       <table role="grid" :aria-rowcount="rows.length" :style="{ '--row-h': `${prefs.compact ? 30 : 40}px`, minWidth: `${cols.minWidth}px` }">
         <TableHead :cols="cols" />
         <tbody>
@@ -61,6 +77,7 @@ onMounted(() => {
             v-for="u in rows"
             :key="u.id"
             :aria-selected="chosen.has(u.id)"
+            :class="{ spot: spotted === u.id }"
             @click="toggle(u)"
             @dblclick="run([u])"
             @contextmenu.prevent.stop="openContext(u, $event)"

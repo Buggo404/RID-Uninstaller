@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { actionItems, askAbout, canUninstall, jump } from "./actions";
 import { type App, type InstallerInfo, SOURCES, api, appIcon, formatSize } from "./api";
 import { useColumns } from "./columns";
 import { type MsgKey, lang, locales, t } from "./i18n";
 import { type SortKey, prefs } from "./prefs";
-import { type Row, category, current, filter, isRecent, loading, rows, selected, selection, setOpen, sizeOf, start } from "./store";
+import { type Row, category, current, filter, isRecent, loading, rows, selected, selection, setOpen, sizeOf, spotlight, start } from "./store";
 import TableHead from "./TableHead.vue";
 import { showMenu } from "./ui";
 
@@ -48,6 +48,30 @@ function reveal(index: number) {
   if (top < el.scrollTop) el.scrollTop = top;
   else if (top + rowH.value + HEAD > el.scrollTop + el.clientHeight) el.scrollTop = top + rowH.value + HEAD - el.clientHeight;
 }
+
+/** A row the global search located: selected, scrolled to the middle and briefly marked. */
+const spotted = ref<string | null>(null);
+let spotTimer = 0;
+watch(
+  spotlight,
+  async (spot) => {
+    if (spot?.kind !== "app") return;
+    spotlight.value = null;
+    await nextTick();
+    const at = rows.value.findIndex((r) => r.app.id === spot.id);
+    const el = listEl.value;
+    if (at < 0 || !el) return;
+    selected.clear();
+    selected.add(spot.id);
+    anchor = spot.id;
+    el.scrollTop = Math.max(0, at * rowH.value + HEAD - (el.clientHeight - rowH.value) / 2);
+    el.focus({ preventScroll: true });
+    spotted.value = spot.id;
+    clearTimeout(spotTimer);
+    spotTimer = window.setTimeout(() => (spotted.value = null), 1600);
+  },
+  { immediate: true },
+);
 
 function sortBy(key: string) {
   if (key === "traced") return;
@@ -149,7 +173,7 @@ watch(
             v-for="row in visible"
             :key="row.app.id"
             :aria-selected="selected.has(row.app.id)"
-            :class="{ recent: prefs.highlightRecent && category !== 'recent' && isRecent(row.app) }"
+            :class="{ recent: prefs.highlightRecent && category !== 'recent' && isRecent(row.app), spot: spotted === row.app.id }"
             @click="select(row.app.id, $event)"
             @dblclick="start('uninstall')"
             @contextmenu.prevent.stop="openContext(row, $event)"

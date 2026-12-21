@@ -1022,3 +1022,193 @@ input.switch[type="checkbox"]:checked::before {
   background: color-mix(in srgb, var(--danger), transparent 86%);
   color: var(--danger);
 }
+
+/* Global search: a panel near the top, results grouped by where they live. */
+
+.dialog.global-search {
+  display: none;
+  width: min(680px, calc(100vw - 32px));
+  max-height: min(560px, calc(100vh - 64px));
+  margin-top: min(12vh, 96px);
+  padding: 0;
+  overflow: hidden;
+}
+
+.dialog.global-search[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.gs-bar {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.gs-bar > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+.gs-input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.gs-scope {
+  flex: none;
+}
+
+.gs-key,
+.gs-foot kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+}
+
+.gs-results {
+  flex: 1;
+  min-height: 0;
+  padding: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.gs-empty {
+  margin: 0;
+  padding: 24px 12px;
+  color: var(--muted);
+  text-align: center;
+  line-height: 1.5;
+}
+
+.gs-group + .gs-group {
+  margin-top: 6px;
+}
+
+.gs-group-head {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-height: 26px;
+  padding: 2px 8px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.gs-state {
+  font-weight: 400;
+}
+
+.btn.gs-small,
+.btn.gs-more {
+  min-height: 22px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.btn.gs-more {
+  margin: 2px 0 0 36px;
+}
+
+.gs-hit {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  min-height: 44px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: default;
+}
+
+.gs-hit.active {
+  background: var(--hover);
+  box-shadow: inset 2px 0 var(--accent);
+}
+
+.gs-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.gs-title,
+.gs-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gs-sub {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.gs-hit .chip {
+  flex: none;
+}
+
+.gs-foot {
+  display: flex;
+  gap: 16px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.gs-foot kbd + kbd {
+  margin-left: 2px;
+}
+
+@media (max-width: 560px) {
+  .gs-foot,
+  .gs-key {
+    display: none;
+  }
+}
+
+/* The row the global search located, marked for a moment. */
+.list tbody tr.spot,
+.orphan-row.spot {
+  animation: spot 1.6s var(--ease);
+}
+
+@keyframes spot {
+  0%,
+  35% {
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+  100% {
+    box-shadow: inset 0 0 0 2px transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .list tbody tr.spot,
+  .orphan-row.spot {
+    animation: none;
+    box-shadow: inset 0 0 0 2px var(--accent);
+  }
+}

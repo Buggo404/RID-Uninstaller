@@ -1,13 +1,30 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { report } from "./actions";
 import { type Orphan, type OrphanCategory, type Report, api, formatSize, targetText } from "./api";
 import { type MsgKey, t } from "./i18n";
 import { prefs } from "./prefs";
-import { filter, leftovers, orphanCategories, orphanChecked, refresh, refreshOrphans } from "./store";
+import { filter, leftovers, orphanCategories, orphanChecked, refresh, refreshOrphans, spotlight } from "./store";
 import { confirmBox, showMenu } from "./ui";
 
 const selectedKey = ref<string | null>(null);
+const listEl = ref<HTMLElement>();
+const spotted = ref<string | null>(null);
+// Locating a leftover selects its row; its tick, which decides what is removed, is left alone.
+watch(
+  spotlight,
+  async (spot) => {
+    if (spot?.kind !== "leftover") return;
+    spotlight.value = null;
+    selectedKey.value = spot.id;
+    await nextTick();
+    listEl.value?.querySelector<HTMLElement>(".orphan-row.active")?.scrollIntoView({ block: "center" });
+    listEl.value?.focus({ preventScroll: true });
+    spotted.value = spot.id;
+    setTimeout(() => spotted.value === spot.id && (spotted.value = null), 1600);
+  },
+  { immediate: true },
+);
 const removing = ref(false);
 const resultReport = ref<Report | null>(null);
 const resultDialog = ref<HTMLDialogElement>();
@@ -138,7 +155,7 @@ onMounted(() => {
 
 <template>
   <div class="body">
-    <section class="list orphan-list" tabindex="0" @keydown="onKey">
+    <section ref="listEl" class="list orphan-list" tabindex="0" @keydown="onKey">
       <div v-if="leftovers.scanning && !leftovers.items.length" class="empty orphan-empty">
         <p>{{ t("or.scanning") }}</p>
         <div class="progress" role="progressbar"><i></i></div>
@@ -165,7 +182,7 @@ onMounted(() => {
               v-for="o in g.items"
               :key="o.id"
               class="orphan-row"
-              :class="{ active: o.id === selectedKey, ticked: orphanChecked.has(o.id) }"
+              :class="{ active: o.id === selectedKey, ticked: orphanChecked.has(o.id), spot: spotted === o.id }"
               @click="selectedKey = o.id"
               @contextmenu.prevent.stop="openContext(o, $event)"
             >

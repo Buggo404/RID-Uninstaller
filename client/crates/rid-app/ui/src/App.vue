@@ -6,6 +6,7 @@ import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from "vue";
 import { actionItems, jump, report } from "./actions";
 import AiDialog from "./AiDialog.vue";
 import { type LaunchRequest, api, formatSize, targetText } from "./api";
+import GlobalSearch from "./GlobalSearch.vue";
 import HistoryDialog from "./HistoryDialog.vue";
 import { type MsgKey, lang, locales, t } from "./i18n";
 import LeftoversView from "./LeftoversView.vue";
@@ -83,6 +84,29 @@ function onContext(e: MouseEvent) {
 }
 const openMenu = ref(false);
 const searchInput = ref<HTMLInputElement>();
+const globalSearch = ref<InstanceType<typeof GlobalSearch>>();
+/** Where the search box searches: everywhere when the preference says so, until the user picks this page. */
+const scope = ref<"global" | "page">(prefs.globalSearch ? "global" : "page");
+watch(
+  () => prefs.globalSearch,
+  (on) => (scope.value = on ? "global" : "page"),
+);
+function openGlobal() {
+  menu.value = null;
+  openMenu.value = false;
+  globalSearch.value?.open();
+}
+/** From the global search back to this page's filter, with what was typed. */
+function searchPage(query: string) {
+  scope.value = "page";
+  filter.value = query;
+  searchInput.value?.focus();
+}
+function onSearchPointer(e: PointerEvent) {
+  if (scope.value !== "global") return;
+  e.preventDefault();
+  openGlobal();
+}
 const showPrefs = ref(false);
 const showHistory = ref(false);
 const about = ref<HTMLDialogElement>();
@@ -307,6 +331,7 @@ function onKey(e: KeyboardEvent) {
     e.preventDefault();
     run();
   };
+  if (ctrl && e.key.toLowerCase() === "k") return act(openGlobal);
   if (e.key === "F5") return act(reload);
   if (e.key === "F1") return act(() => about.value?.showModal());
   if (e.ctrlKey && e.key === "Tab") return act(() => (view.value = view.value === "uninstaller" ? "startup" : "uninstaller"));
@@ -323,7 +348,10 @@ function onKey(e: KeyboardEvent) {
   if (ctrl && view.value === "uninstaller" && e.key.toLowerCase() === "w") return act(jump.website);
   if (typing) return;
   // Typing anywhere starts a search; the focused input receives this same keystroke.
-  if (e.key.length === 1 && e.key !== " " && !e.ctrlKey && !e.altKey && !e.metaKey) return searchInput.value?.focus();
+  if (e.key.length === 1 && e.key !== " " && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    // The global search's field takes focus before the key lands, so it receives this keystroke.
+    return scope.value === "global" ? openGlobal() : searchInput.value?.focus();
+  }
   if (view.value !== "uninstaller") return;
   if (e.key === "Enter") return act(() => start("uninstall"));
   if (e.key === "Delete" && e.shiftKey) return act(() => start("force"));
@@ -491,9 +519,13 @@ onUnmounted(() => removeEventListener("keydown", onKey));
             autocomplete="off"
             spellcheck="false"
             :aria-label="t('panel.search')"
-            :placeholder="t('panel.searchTip')"
+            :placeholder="scope === 'global' ? t('gs.placeholderAll') : t('panel.searchTip')"
+            @pointerdown="onSearchPointer"
           />
         </div>
+        <button type="button" class="icon-btn" :title="t('gs.open')" :aria-label="t('gs.title')" aria-keyshortcuts="Control+K" @click="openGlobal">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13z M20 20l-4.8-4.8 M3 21h6 M15 21h6" /></svg>
+        </button>
         <button v-if="view === 'startup'" type="button" class="icon-btn" :title="t('st.add')" :aria-label="t('st.add')" @click="startup.adding = true">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
         </button>
@@ -555,6 +587,7 @@ onUnmounted(() => removeEventListener("keydown", onKey));
     </div>
 
     <PrefsDialog v-if="showPrefs" @close="showPrefs = false" />
+    <GlobalSearch ref="globalSearch" @page="searchPage" />
 
     <dialog ref="about" class="dialog prompt" aria-labelledby="about-title">
       <h2 id="about-title">Rid Uninstaller {{ version }}</h2>

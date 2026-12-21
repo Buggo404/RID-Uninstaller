@@ -191,6 +191,8 @@ export const leftovers = reactive({
   warnings: [] as string[],
   scanning: false,
   scanned: false,
+  /** Why the last scan failed. */
+  error: "",
   durationMs: 0,
   scannedRoots: 0,
   /** Which group the list shows; `all` shows every group. */
@@ -206,7 +208,11 @@ export async function refreshOrphans() {
   if (leftovers.scanning) return;
   leftovers.scanning = true;
   try {
-    const report = await api.scanOrphans();
+    const report = await api.scanOrphans().catch((e) => {
+      leftovers.error = String(e);
+      throw e;
+    });
+    leftovers.error = "";
     const first = !leftovers.scanned;
     const before = new Set(orphanChecked);
     leftovers.items = report.items;
@@ -231,6 +237,9 @@ export const startup = reactive({
   items: [] as StartupItem[],
   group: "all" as StartupGroup,
   loading: false,
+  /** Read at least once (an empty list counts), and why the last read failed. */
+  loaded: false,
+  error: "",
   adding: false,
 });
 
@@ -240,13 +249,26 @@ export function startupGroupOf(item: StartupItem): StartupGroup {
   return item.source.startsWith("folder") ? "folder" : "registry";
 }
 
-export async function refreshStartup() {
+let startupRun: Promise<void> | null = null;
+
+/** Reads the startup entries; a read already under way is shared rather than started twice. */
+export function refreshStartup(): Promise<void> {
+  if (startupRun) return startupRun;
   startup.loading = true;
-  try {
-    startup.items = await api.startupList();
-  } finally {
-    startup.loading = false;
-  }
+  startupRun = (async () => {
+    try {
+      startup.items = await api.startupList();
+      startup.loaded = true;
+      startup.error = "";
+    } catch (e) {
+      startup.error = String(e);
+      throw e;
+    } finally {
+      startup.loading = false;
+      startupRun = null;
+    }
+  })();
+  return startupRun;
 }
 
 /** Packages with a newer version, from every package manager the machine has. */
@@ -254,6 +276,9 @@ export const upgrades = reactive({
   items: [] as UpdateItem[],
   warnings: [] as string[],
   loading: false,
+  /** Checked at least once (finding nothing counts), and why the last check failed. */
+  checked: false,
+  error: "",
 });
 
 /** The update that belongs to an installed program, so the program list can install it. */
@@ -309,7 +334,12 @@ export function refreshUpdates(): Promise<void> {
       if (found.length) upgrades.items = uniqueUpdates([...upgrades.items, ...found]);
     });
     try {
-      const report = await api.updatesList();
+      const report = await api.updatesList().catch((e) => {
+        upgrades.error = String(e);
+        throw e;
+      });
+      upgrades.checked = true;
+      upgrades.error = "";
       upgrades.items = uniqueUpdates(report.updates);
       upgrades.warnings = report.warnings;
       const apps = new Map(inv.value.apps.map((a) => [a.id, a]));
@@ -327,4 +357,50 @@ export function refreshUpdates(): Promise<void> {
     }
   })();
   return updateRun;
+}
+
+/* Locating a search result: which page shows it, and which row there is to be brought into view. */
+
+export type SpotKind = "app" | "startup" | "update" | "leftover";
+
+/** The row a page should select and scroll to; `seq` makes locating the same row twice count twice. */
+export const spotlight = ref<{ kind: SpotKind; id: string; seq: number } | null>(null);
+let spotSeq = 0;
+
+export const startupKey = (i: StartupItem) => `${i.source}|${i.name}`;
+
+/**
+ * Opens the page that has the row and asks it to show it. Page filters are cleared so the row is not
+ * hidden, display preferences are left alone; a program under a collapsed parent has its parent opened
+ * for this session only. Returns false when the row is gone.
+ */
+export function locate(kind: SpotKind, id: string): boolean {
+  if (kind === "app") {
+    const app = byId.value.get(id);
+    if (!app) return false;
+    const parent = app.parent ? byId.value.get(app.parent) : undefined;
+    // Child rows only show under their parent; with them switched off the parent stands for them.
+    const shown = parent && !prefs.showUpdates ? parent : app;
+    view.value = "uninstaller";
+    category.value = shown.category;
+    if (parent && shown === app && prefs.updates !== "always" && (prefs.updates === "expanded") === toggled.has(parent.id)) {
+      if (toggled.has(parent.id)) toggled.delete(parent.id);
+      else toggled.add(parent.id);
+    }
+    id = shown.id;
+  } else if (kind === "startup") {
+    if (!startup.items.some((i) => startupKey(i) === id)) return false;
+    view.value = "startup";
+    startup.group = "all";
+  } else if (kind === "update") {
+    if (!upgrades.items.some((u) => u.id === id)) return false;
+    view.value = "updates";
+  } else {
+    if (!leftovers.items.some((o) => o.id === id)) return false;
+    view.value = "leftovers";
+    leftovers.group = "all";
+  }
+  filter.value = "";
+  spotlight.value = { kind, id, seq: ++spotSeq };
+  return true;
 }
