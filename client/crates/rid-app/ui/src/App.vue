@@ -173,7 +173,7 @@ const menus = computed<{ label: string; items: MenuItem[] }[]>(() => [
       },
       { sep: true },
       { label: t("tools.history"), run: () => (showHistory.value = true) },
-      { label: t("tools.prefs"), key: "F9", run: () => (showPrefs.value = true) },
+      { label: t("tools.prefs"), run: () => (showPrefs.value = true) },
     ],
   },
   {
@@ -308,7 +308,6 @@ function onKey(e: KeyboardEvent) {
     run();
   };
   if (e.key === "F5") return act(reload);
-  if (e.key === "F9") return act(() => (showPrefs.value = true));
   if (e.key === "F1") return act(() => about.value?.showModal());
   if (e.ctrlKey && e.key === "Tab") return act(() => (view.value = view.value === "uninstaller" ? "startup" : "uninstaller"));
   if (ctrl && e.key.toLowerCase() === "s") return act(exportHtml);
@@ -350,7 +349,14 @@ onMounted(() => {
   addEventListener("keydown", onKey);
   addEventListener("contextmenu", onContext);
   addEventListener("blur", () => (menu.value = null));
-  refresh().then(api.launchRequest).then(handleLaunch).catch(report);
+  refresh()
+    .then(() => {
+      // Other software is only asked at start when the user wants it: package managers can be slow and go online.
+      if (prefs.checkAppUpdates) refreshUpdates().catch(console.error);
+      return api.launchRequest();
+    })
+    .then(handleLaunch)
+    .catch(report);
   // Rid started again while this window is open: the request comes here instead.
   void listen<LaunchRequest>("launch", (e) => handleLaunch(e.payload));
   const sized = () => win.isMaximized().then((is) => (maximized.value = is), console.error);
@@ -456,7 +462,6 @@ onUnmounted(() => removeEventListener("keydown", onKey));
       <button type="button" class="nav" :title="tip(t('tb.prefs'))" @click="showPrefs = true">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="glyphs.prefs" /></svg>
         <span class="nav-text">{{ t("tb.prefs") }}</span>
-        <kbd class="count">F9</kbd>
       </button>
     </nav>
 

@@ -93,6 +93,10 @@ export const api = {
   systemTool: (name: string) => invoke<void>("system_tool", { name }),
   loadPrefs: () => invoke<Record<string, unknown> | null>("load_prefs"),
   savePrefs: (prefs: unknown) => invoke<void>("save_prefs", { prefs }),
+  aiKeySaved: () => invoke<boolean>("ai_key_saved"),
+  aiKeySet: (key: string) => invoke<void>("ai_key_set", { key }),
+  aiKeyClear: () => invoke<void>("ai_key_clear"),
+  aiProblem: (baseUrl: string, model: string) => invoke<string | null>("ai_problem", { baseUrl, model }),
   saveTextFile: (path: string, contents: string) => invoke<void>("save_text_file", { path, contents }),
   uninstallRun: (id: string, modify: boolean, quiet: boolean) =>
     invoke<RunResult>("uninstall_run", { id, modify, quiet }),

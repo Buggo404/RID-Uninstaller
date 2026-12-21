@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "test": "node --test ui/tests/"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.12.5",

@@ -10,7 +10,7 @@ use rid_core::ops::{self, BatchInfo, Report};
 use rid_core::procs::{self, Proc};
 use rid_core::safety::Roots;
 use rid_core::scan::{self, Leftover, Target};
-use rid_core::{ai, facts, icons, installer, orphans, paths, rules, shell, startup, trace, traced, uninstall, updates};
+use rid_core::{ai, facts, icons, installer, orphans, paths, rules, secrets, shell, startup, trace, traced, uninstall, updates};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{Emitter, Manager};
@@ -278,9 +278,47 @@ fn ai_ask(state: State, question: Question, lang: String) -> CmdResult<ai::Answe
         }
     };
     // A provider of the user's own, saved with the other preferences, takes the question away from the server.
-    let ai = load_prefs().get("ai").cloned().unwrap_or(Value::Null);
-    let provider = serde_json::from_value::<ai::Provider>(ai).ok();
+    let provider = ai_provider();
     ai::ask(rid_core::SERVER, provider.as_ref(), feature, &lang, facts)
+}
+
+/// The user's own provider: address and model from the preferences, the key from Credential Manager
+/// (or, until it could be moved there, from the preferences file of an older version).
+fn ai_provider() -> Option<ai::Provider> {
+    let saved = read_prefs();
+    let mut provider = serde_json::from_value::<ai::Provider>(saved.get("ai").cloned()?).ok()?;
+    if let Ok(Some(key)) = secrets::get(secrets::AI_KEY) {
+        provider.api_key = key;
+    }
+    Some(provider)
+}
+
+/// Whether a key for the user's own AI provider is stored. The key itself never goes back to the window.
+#[tauri::command]
+fn ai_key_saved() -> bool {
+    matches!(secrets::get(secrets::AI_KEY), Ok(Some(key)) if !key.is_empty()) || legacy_ai_key(&read_prefs()).is_some()
+}
+
+#[tauri::command]
+fn ai_key_set(key: String) -> CmdResult {
+    let key = key.trim();
+    if key.is_empty() {
+        return Err("the key is empty".into());
+    }
+    secrets::set(secrets::AI_KEY, key).map_err(err)?;
+    strip_legacy_ai_key()
+}
+
+#[tauri::command]
+fn ai_key_clear() -> CmdResult {
+    secrets::delete(secrets::AI_KEY).map_err(err)?;
+    strip_legacy_ai_key()
+}
+
+/// Why the provider cannot be used as entered, in the words `ai::ask` would use.
+#[tauri::command]
+fn ai_problem(base_url: String, model: String) -> Option<String> {
+    ai::Provider { base_url, model, ..Default::default() }.problem().map(str::to_string)
 }
 
 #[tauri::command]
@@ -343,19 +381,72 @@ fn system_tool(name: String) -> CmdResult {
     shell::system_tool(&name).map_err(err)
 }
 
+fn prefs_file() -> PathBuf {
+    paths::data_dir().join("preferences.json")
+}
+
+/// The preferences as stored, key included if an older version put one there.
+fn read_prefs() -> Value {
+    fs::read_to_string(prefs_file()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null)
+}
+
+/// Written beside the file and moved over it, so that a crash or a full disk never leaves half a file.
+fn write_prefs(prefs: &Value) -> CmdResult {
+    let file = prefs_file();
+    if let Some(dir) = file.parent() {
+        fs::create_dir_all(dir).map_err(err)?;
+    }
+    let partial = file.with_extension("json.partial");
+    fs::write(&partial, serde_json::to_vec_pretty(prefs).map_err(err)?).map_err(err)?;
+    fs::rename(&partial, &file).map_err(err)
+}
+
+/// The key 0.2 and earlier kept in the preferences file.
+fn legacy_ai_key(prefs: &Value) -> Option<String> {
+    prefs.pointer("/ai/apiKey").and_then(Value::as_str).map(str::trim).filter(|k| !k.is_empty()).map(str::to_string)
+}
+
+fn without_ai_key(mut prefs: Value) -> Value {
+    if let Some(ai) = prefs.get_mut("ai").and_then(Value::as_object_mut) {
+        ai.remove("apiKey");
+    }
+    prefs
+}
+
+/// Drops the old copy of the key from the preferences file once Credential Manager has it, or the user removed it.
+fn strip_legacy_ai_key() -> CmdResult {
+    let saved = read_prefs();
+    if legacy_ai_key(&saved).is_some() { write_prefs(&without_ai_key(saved)) } else { Ok(()) }
+}
+
+/// The preferences for the window. A key left in the file by an older version moves to Credential
+/// Manager first; if that fails it stays where it is and keeps working, and is tried again next time.
 #[tauri::command]
 fn load_prefs() -> Value {
-    fs::read_to_string(paths::data_dir().join("preferences.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or(Value::Null)
+    let saved = read_prefs();
+    if let Some(key) = legacy_ai_key(&saved) {
+        let stored = match secrets::get(secrets::AI_KEY) {
+            Ok(Some(_)) => true,
+            Ok(None) => secrets::set(secrets::AI_KEY, &key).is_ok(),
+            Err(_) => false,
+        };
+        if stored {
+            let _ = write_prefs(&without_ai_key(saved.clone()));
+        }
+    }
+    without_ai_key(saved)
 }
 
 #[tauri::command]
 fn save_prefs(prefs: Value) -> CmdResult {
-    let dir = paths::data_dir();
-    fs::create_dir_all(&dir).map_err(err)?;
-    fs::write(dir.join("preferences.json"), serde_json::to_vec_pretty(&prefs).map_err(err)?).map_err(err)
+    let mut prefs = without_ai_key(prefs);
+    // A key that could not be moved yet is kept, or saving any setting would lose it.
+    if let Some(key) = legacy_ai_key(&read_prefs())
+        && let Some(ai) = prefs.get_mut("ai").and_then(Value::as_object_mut)
+    {
+        ai.insert("apiKey".into(), Value::String(key));
+    }
+    write_prefs(&prefs)
 }
 
 #[tauri::command]
@@ -786,7 +877,7 @@ fn main() {
             // nothing white is on screen while the page loads.
             if let Some(window) = app.get_webview_window("main") {
                 restore_window(&window);
-                let dark = match load_prefs().get("theme").and_then(Value::as_str) {
+                let dark = match read_prefs().get("theme").and_then(Value::as_str) {
                     Some("dark") => true,
                     Some("light") => false,
                     _ => window.theme().is_ok_and(|t| t == tauri::Theme::Dark),
@@ -815,6 +906,10 @@ fn main() {
             system_tool,
             load_prefs,
             save_prefs,
+            ai_key_saved,
+            ai_key_set,
+            ai_key_clear,
+            ai_problem,
             save_text_file,
             uninstall_run,
             uninstall_cancel,

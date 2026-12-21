@@ -181,15 +181,6 @@ input:is([type="checkbox"], [type="radio"]):disabled {
   min-height: 26px;
 }
 
-/* Long translated labels wrap inside the pane instead of stretching it. */
-.prefs-pane .check {
-  align-items: flex-start;
-}
-
-.prefs-pane .check > input {
-  margin-top: 5px;
-}
-
 /* Select */
 
 .select {
@@ -267,6 +258,8 @@ input:is([type="checkbox"], [type="radio"]):disabled {
   min-width: 100%;
   width: max-content;
   max-width: min(320px, calc(100vw - 24px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   transform-origin: top;
 }
 
@@ -516,18 +509,6 @@ input:is([type="checkbox"], [type="radio"]):disabled {
   color: var(--text);
 }
 
-/* A long label (e.g. Russian) sits on its own line above the select, instead of
-   widening a column until the select is pushed out of the dialog. */
-.prefs-pane .form > span,
-.prefs-pane .form > .select,
-.prefs-pane .form > .input {
-  grid-column: 1 / -1;
-}
-
-.prefs-pane .form > span {
-  align-self: end;
-  padding-bottom: 2px;
-}
 
 .with-button {
   display: flex;
@@ -719,49 +700,275 @@ input:is([type="checkbox"], [type="radio"]):disabled {
   border-top: 1px solid var(--border);
 }
 
-/* Preferences: categories on the left, the chosen one's settings on the right */
+/* Preferences: a wide panel. Categories with icons on the left; on the right the page title, group
+   headings and one row per setting, its name on the left and its control aligned on the right.
+   In a narrow window the categories become a picker at the top and controls move under their names. */
 
 .dialog.prefs {
-  /* Size is fixed once: sections are shown/hidden, so the dialog never resizes when
-     switching categories or languages — no jumping. */
-  width: min(600px, 92vw);
+  display: none;
+  container: prefs / inline-size;
+  width: min(800px, calc(100vw - 32px));
+  height: min(540px, calc(100vh - 32px));
   padding: 0;
+  overflow: hidden;
 }
 
-.prefs-body {
+.dialog.prefs[open] {
   display: grid;
-  /* The nav is as wide as its longest category name; the pane takes the rest.
-     Height is fixed too: every category and language gets the same dialog size. */
-  grid-template-columns: auto minmax(0, 1fr);
-  height: clamp(340px, 60vh, 460px);
+  grid-template-columns: 208px minmax(0, 1fr);
 }
 
 .prefs-nav {
   display: flex;
   flex-direction: column;
   gap: 1px;
+  min-width: 0;
   padding: 20px 8px 12px;
   border-right: 1px solid var(--border);
-  border-radius: 12px 0 0 12px;
   background: var(--side);
+}
+
+.prefs-nav nav {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
 }
 
 .prefs-nav .nav {
   align-self: stretch;
 }
 
-.prefs-nav h2 {
-  padding: 0 8px;
-  white-space: nowrap;
+.prefs-nav .nav-text {
+  white-space: normal;
+  line-height: 1.25;
 }
 
-.prefs-pane {
+.prefs-nav h2 {
+  margin-bottom: 12px;
+  padding: 0 8px;
+}
+
+.prefs-main {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.prefs-head {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  padding: 20px;
+  gap: 10px;
+  padding: 20px 24px 6px;
+}
+
+.prefs-page-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.prefs-picker {
+  display: none;
+}
+
+.prefs-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-height: 0;
+  padding: 8px 24px 20px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.pref-group {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+}
+
+.pref-group h4 {
+  margin: 0 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pref-group.danger h4 {
+  color: var(--danger);
+}
+
+.pref-fields {
+  display: contents;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.pref-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 20px;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.pref-group > .pref-row:last-of-type,
+.pref-fields > .pref-row:last-child {
+  border-bottom: 0;
+}
+
+.pref-row.wide {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.pref-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pref-label {
+  overflow-wrap: anywhere;
+}
+
+.pref-desc {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.pref-row.danger .pref-desc {
+  color: var(--danger);
+}
+
+.pref-control {
+  display: flex;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.pref-control > .select {
+  width: 220px;
+}
+
+.pref-row.wide .pref-control {
+  justify-content: stretch;
+}
+
+.pref-row.wide .pref-control > * {
+  flex: 1;
+}
+
+fieldset:disabled .pref-label {
+  color: var(--muted);
+}
+
+.pref-error {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 6px 0 0;
+  color: var(--danger);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.pref-ok {
+  color: var(--muted);
+}
+
+.pref-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 12px;
+}
+
+.prefs-foot {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 24px;
+  border-top: 1px solid var(--border);
+}
+
+.prefs-foot .pref-error {
+  margin: 0;
+  flex: 1;
+}
+
+/* A switch: a checkbox drawn as a track with a knob. */
+input.switch[type="checkbox"] {
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 20px;
+  margin: 0;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  border-color: transparent;
+  transition: background-color 0.16s var(--ease);
+}
+
+input.switch[type="checkbox"]::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 25%);
+  clip-path: none;
+  transform: none;
+  transition: translate 0.2s var(--spring);
+}
+
+input.switch[type="checkbox"]:checked {
+  background: var(--accent);
+}
+
+input.switch[type="checkbox"]:checked::before {
+  translate: 14px 0;
+}
+
+@container prefs (max-width: 640px) {
+  .dialog.prefs[open] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .prefs-nav {
+    display: none;
+  }
+
+  .prefs-picker {
+    display: block;
+  }
+
+  .prefs-head,
+  .prefs-scroll,
+  .prefs-foot {
+    padding-inline: 16px;
+  }
+
+  .pref-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .pref-control {
+    justify-content: flex-start;
+  }
+
+  .pref-control > .select {
+    width: 100%;
+  }
 }
 
 /* AI answers */
