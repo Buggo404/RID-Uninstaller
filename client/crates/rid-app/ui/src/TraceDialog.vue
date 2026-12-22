@@ -141,7 +141,7 @@ onMounted(() => {
         <div v-for="(entry, i) in log" :key="i">{{ entry }}</div>
       </div>
       <div class="dialog-buttons">
-        <button type="button" class="btn" @click="api.uninstallCancel()">{{ t("tr.stop") }}</button>
+        <button type="button" class="btn" @click="api.cancelTask('trace')">{{ t("tr.stop") }}</button>
       </div>
     </template>
 

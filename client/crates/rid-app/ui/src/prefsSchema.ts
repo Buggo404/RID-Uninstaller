@@ -24,6 +24,10 @@ export const defaults = {
   permanentDelete: false,
   /** How long removed items stay restorable. */
   quarantine: "30" as "7" | "30" | "90" | "never",
+  /** Where downloads are kept, in a folder of RID's own inside this one; empty: beside RID's records. */
+  downloadFolder: "",
+  /** How long downloads are kept. Copies are saved because the user asked, so they stay unless told otherwise. */
+  downloadKeep: "never" as "7" | "30" | "90" | "never",
   columns: { size: true, date: true, publisher: false, version: false, update: false, traced: true },
   showUpdates: true,
   updates: "collapsed" as "collapsed" | "expanded" | "always",
@@ -47,6 +51,7 @@ const choices: Partial<Record<keyof Prefs, readonly string[]>> = {
   lang: ["auto", "en", "zh", "pt", "es", "ru"],
   theme: ["auto", "light", "dark"],
   quarantine: ["7", "30", "90", "never"],
+  downloadKeep: ["7", "30", "90", "never"],
   updates: ["collapsed", "expanded", "always"],
   wizard: ["ask", "auto", "off"],
 };

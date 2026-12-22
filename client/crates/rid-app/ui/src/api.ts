@@ -64,6 +64,15 @@ export interface UpdateItem {
   available: string;
 }
 
+/** The sources that can fetch a newer version without installing it (see `downloads.rs`). */
+export const canSave = (u: UpdateItem) => u.source === "winget" || u.source === "pip";
+
+export interface Cleaned {
+  files: number;
+  size_kb: number;
+  kept: [path: string, why: "in_use" | "changed" | "failed"][];
+}
+
 export interface UpdatesReport {
   updates: UpdateItem[];
   warnings: string[];
@@ -71,11 +80,8 @@ export interface UpdatesReport {
   badges: [string, UpdateItem][];
 }
 
-export interface UpgradeResult {
-  id: string;
-  ok: boolean;
-  message: string;
-}
+/** What changes the system now; the backend allows one at a time. */
+export type Activity = "uninstall" | "trace" | "upgrade" | "remove";
 
 export const api = {
   listApps: () => invoke<Inventory>("list_apps"),
@@ -107,8 +113,22 @@ export const api = {
   installerOf: (id: string) => invoke<InstallerInfo | null>("installer_of", { id }),
   installerHint: (path: string) => invoke<InstallerInfo>("installer_hint", { path }),
   updatesList: () => invoke<UpdatesReport>("updates_list"),
-  upgradeRun: (updates: UpdateItem[]) => invoke<UpgradeResult[]>("upgrade_run", { updates }),
-  uninstallCancel: () => invoke<void>("uninstall_cancel"),
+  /** Installs updates of the last check, one after another; `upgrade-event` tells how it goes. */
+  upgradeRun: (ids: string[], retry: boolean) => invoke<void>("upgrade_run", { ids, retry }),
+  /** Saves copies of the newer versions without installing them; told and stopped like `upgradeRun`. */
+  packageSave: (ids: string[], folder: string) => invoke<void>("package_save", { ids, folder }),
+  /** Fails with the reason when downloads cannot be kept below this folder. */
+  downloadsCheck: (folder: string) => invoke<void>("downloads_check", { folder }),
+  downloadsOverview: (folder: string) => invoke<{ folder: string; files: number; size_kb: number }>("downloads_overview", { folder }),
+  /** Deletes what RID downloaded and nothing else: all of it, or what is older than `days`. */
+  downloadsClean: (days: number | null) => invoke<Cleaned>("downloads_clean", { days }),
+  /** Starts no further update; `now` also ends the one at hand. */
+  upgradeStop: (now: boolean) => invoke<void>("upgrade_stop", { now }),
+  /** The packages vcpkg would rebuild for these updates. */
+  vcpkgPlan: (ids: string[]) => invoke<string[]>("vcpkg_plan", { ids }),
+  /** Stops the activity if it is the one running. */
+  cancelTask: (activity: Activity) => invoke<void>("cancel_task", { activity }),
+  quitAnyway: () => invoke<void>("quit_anyway"),
   scanLeftovers: (ids: string[]) => invoke<Leftover[]>("scan_leftovers", { ids }),
   scanOrphans: () => invoke<OrphanReport>("scan_orphans"),
   removeOrphans: (targets: Target[], permanent: boolean) => invoke<Report>("remove_orphans", { targets, permanent }),
@@ -321,6 +341,13 @@ const knownMessages: [string, MsgKey][] = [
   ["Administrator rights were not granted.", "err.declined"],
   ["needs administrator rights", "err.needsAdmin"],
   ["this program has no uninstaller", "err.noUninstaller"],
+  ["another task is still running", "launch.busy"],
+  ["no upgrade command for this package", "err.noUpgrade"],
+  ["this update could not be found again", "err.updateGone"],
+  ["vcpkg gave no plan for this upgrade", "err.noPlan"],
+  ["this folder does not exist", "err.noFolder"],
+  ["the download folder is a link to another place", "err.folderLink"],
+  ["the download folder cannot be written to", "err.folderWrite"],
 ];
 
 /** The administrator prompt was answered with no: asking again for the next item would only repeat it. */

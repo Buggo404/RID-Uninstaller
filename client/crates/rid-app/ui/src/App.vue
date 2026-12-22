@@ -50,6 +50,7 @@ import UpdatesView from "./UpdatesView.vue";
 import { asking, confirmBox, menu, notify, prompt, showMenu } from "./ui";
 import logo from "../../icons/128x128.png";
 import UninstallerView from "./UninstallerView.vue";
+import { finished as finishedTask } from "./upgradeTasks";
 import Wizard from "./Wizard.vue";
 
 const win = getCurrentWindow();
@@ -263,7 +264,7 @@ function show(c: ListCategory) {
 
 const refreshing = ref(false);
 const busy = computed(
-  () => refreshing.value || (view.value === "updates" && upgrades.loading) || (view.value === "leftovers" && leftovers.scanning),
+  () => refreshing.value || (view.value === "updates" && (upgrades.loading || upgradeJob.running)) || (view.value === "leftovers" && leftovers.scanning),
 );
 async function reload() {
   if (busy.value) return;
@@ -408,6 +409,14 @@ onMounted(() => {
     openMenu.value = false;
     dropped.value = { paths: payload.paths };
   });
+  // The window was asked to close while something changes the system.
+  let asked = false;
+  void listen("close-busy", async () => {
+    if (asked) return;
+    asked = true;
+    if (await confirmBox(t("close.busy"))) api.quitAnyway().catch(report);
+    asked = false;
+  });
   const sized = () => win.isMaximized().then((is) => (maximized.value = is), console.error);
   void win.onResized(sized);
   sized();
@@ -472,7 +481,7 @@ onUnmounted(() => removeEventListener("keydown", onKey));
       >
         <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="glyphs.updates" /></svg>
         <span class="nav-text">{{ t("nav.updates") }}</span>
-        <span class="count">{{ upgrades.items.length || "" }}</span>
+        <span class="count">{{ upgradeJob.running ? `${upgradeJob.tasks.filter(finishedTask).length}/${upgradeJob.tasks.length}` : upgrades.items.length || "" }}</span>
       </button>
       <button type="button" class="nav" :class="{ active: view === 'startup' }" :title="tip(t('tb.startup'))" @click="view = 'startup'">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="glyphs.startup" /></svg>

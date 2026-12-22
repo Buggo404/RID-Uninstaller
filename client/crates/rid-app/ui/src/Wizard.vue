@@ -306,7 +306,7 @@ onMounted(() =>
         <span class="note">{{ t("wiz.runningInfo") }}</span>
         <span class="spacer"></span>
         <button v-if="runs.some((r) => r.state === 'waiting')" type="button" class="btn" :disabled="stopRest" @click="stopRest = true">{{ t("run.stopRest") }}</button>
-        <button type="button" class="btn" :title="t('wiz.cancelInfo')" @click="api.uninstallCancel()">{{ t("wiz.cancelRun") }}</button>
+        <button type="button" class="btn" :title="t('wiz.cancelInfo')" @click="api.cancelTask('uninstall')">{{ t("wiz.cancelRun") }}</button>
       </div>
     </template>
 

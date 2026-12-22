@@ -956,6 +956,20 @@ input:is([type="checkbox"], [type="radio"]):disabled {
   flex: 1;
 }
 
+.pref-row.wide .pref-control > .pref-buttons {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+
+.pref-path {
+  align-self: center;
+  min-width: 0;
+  margin: 0 12px 0 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 fieldset:disabled .pref-label {
   color: var(--muted);
 }
@@ -969,6 +983,8 @@ fieldset:disabled .pref-label {
   color: var(--danger);
   user-select: text;
   -webkit-user-select: text;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 
 .pref-ok {
@@ -1303,4 +1319,123 @@ input.switch[type="checkbox"]:checked::before {
     animation: none;
     box-shadow: inset 0 0 0 2px var(--accent);
   }
+}
+
+/* Updates: the list above, the run of updates below it. */
+
+.upd-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.upd-main .list {
+  min-height: 96px;
+}
+
+.upd-tasks {
+  flex: none;
+  max-height: 55%;
+  padding: 12px 18px;
+  border-top: 1px solid var(--border);
+  overflow-y: auto;
+}
+
+.upd-head,
+.upd-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.upd-head {
+  position: sticky;
+  z-index: 1;
+  top: -12px;
+  margin: -12px 0 6px;
+  padding: 10px 0 6px;
+  background: var(--bg);
+}
+
+.upd-head strong {
+  font-weight: 600;
+}
+
+.upd-tasks ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.upd-task {
+  padding: 6px 0;
+}
+
+.upd-task .note {
+  margin: 2px 0 0 22px;
+  overflow-wrap: anywhere;
+}
+
+.upd-task .progress {
+  margin: 6px 0 4px 22px;
+}
+
+.progress.known i {
+  transition: width 0.2s linear;
+  animation: none;
+}
+
+.upd-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.upd-toggle {
+  display: flex;
+  flex: 1;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.upd-toggle svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: var(--faint);
+  stroke-width: 1.5;
+  transition: transform 0.15s;
+}
+
+.upd-toggle[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
+.upd-toggle:disabled svg {
+  visibility: hidden;
+}
+
+.upd-log {
+  max-height: 220px;
+  margin: 6px 0 0 22px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--hover);
+  color: var(--muted);
+  font: 12px/1.5 Consolas, "Cascadia Mono", monospace;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+  -webkit-user-select: text;
 }

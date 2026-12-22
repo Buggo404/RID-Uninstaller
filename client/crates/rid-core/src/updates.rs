@@ -24,6 +24,9 @@ pub struct Update {
     pub name: String,
     pub installed: String,
     pub available: String,
+    /// pip: installed in the user's own folder rather than Python's.
+    #[serde(default)]
+    pub per_user: bool,
 }
 
 #[derive(Serialize, Default)]
@@ -31,10 +34,13 @@ pub struct Updates {
     pub updates: Vec<Update>,
     /// Sources that could not answer, by name; the rest of the list is still usable.
     pub warnings: Vec<String>,
+    /// The same sources, for code: nothing is known about their packages.
+    #[serde(skip)]
+    pub unanswered: Vec<Source>,
 }
 
 /// Package names reach the command line, so only characters packages actually use are allowed.
-fn is_package(name: &str) -> bool {
+pub(crate) fn is_package(name: &str) -> bool {
     !name.is_empty()
         && name
             .chars()
@@ -63,6 +69,7 @@ fn update(source: Source, package: &str, name: &str, installed: &str, available:
         name: name.to_string(),
         installed: installed.to_string(),
         available: available.to_string(),
+        per_user: false,
     }
 }
 
@@ -94,6 +101,9 @@ fn capture_shell(line: &str) -> Option<String> {
 }
 
 fn capture_from(mut command: Command) -> Option<String> {
+    if let Some(dir) = working_dir() {
+        command.current_dir(dir);
+    }
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -128,13 +138,12 @@ fn capture_from(mut command: Command) -> Option<String> {
     )
 }
 
-/// The first JSON value in `text`, ignoring notices the tools print around it.
+/// The first JSON value in `text`, ignoring notices the tools print around it. Those can hold brackets
+/// of their own (`[notice]`, `[SSL: ...]`), so each one is tried until something parses.
 fn first_json(text: &str) -> Option<serde_json::Value> {
-    let start = text.find(['{', '['])?;
-    serde_json::Deserializer::from_str(&text[start..])
-        .into_iter::<serde_json::Value>()
-        .next()?
-        .ok()
+    text.match_indices(['{', '[']).find_map(|(start, _)| {
+        serde_json::Deserializer::from_str(&text[start..]).into_iter::<serde_json::Value>().next()?.ok()
+    })
 }
 
 fn http_json(url: &str) -> Option<serde_json::Value> {
@@ -191,7 +200,9 @@ fn to_path(path: Option<PathBuf>) -> Option<String> {
 }
 
 fn scoop() -> Result<Vec<Update>, String> {
-    let shim = to_path(scoop_shim()).ok_or("Scoop is not installed")?;
+    let Some(shim) = to_path(scoop_shim()) else {
+        return Ok(Vec::new()); // not installed, so nothing to say
+    };
     let text = capture_shell(&format!("\"{shim}\" status")).ok_or("scoop status did not answer")?;
     Ok(parse_scoop(&text))
 }
@@ -223,7 +234,9 @@ fn parse_scoop(text: &str) -> Vec<Update> {
 }
 
 fn chocolatey() -> Result<Vec<Update>, String> {
-    let exe = to_path(choco_exe()).ok_or("Chocolatey is not installed")?;
+    let Some(exe) = to_path(choco_exe()) else {
+        return Ok(Vec::new());
+    };
     let text =
         capture(&exe, &["outdated", "-r", "--no-color"]).ok_or("choco outdated did not answer")?;
     Ok(parse_choco(&text))
@@ -278,7 +291,7 @@ fn parse_npm(text: &str) -> Vec<Update> {
 }
 
 fn pip() -> Result<Vec<Update>, String> {
-    let text = capture_shell("pip list --outdated --format=json").ok_or("pip did not answer")?;
+    let text = capture_shell("pip list --outdated --format=json -v --disable-pip-version-check").ok_or("pip did not answer")?;
     Ok(parse_pip(&text))
 }
 
@@ -292,7 +305,10 @@ fn parse_pip(text: &str) -> Vec<Update> {
             let name = item["name"].as_str()?;
             let available = item["latest_version"].as_str()?;
             let installed = item["version"].as_str().unwrap_or_default();
-            is_package(name).then(|| update(Source::Pip, name, name, installed, available))
+            let location = item["location"].as_str().and_then(|l| crate::safety::norm(std::path::Path::new(l)));
+            let profile = env_dir("APPDATA").and_then(|p| crate::safety::norm(&p));
+            let per_user = location.zip(profile).is_some_and(|(l, p)| crate::safety::within(&l, &p));
+            is_package(name).then(|| Update { per_user, ..update(Source::Pip, name, name, installed, available) })
         })
         .collect()
 }
@@ -315,11 +331,15 @@ fn winget() -> Result<Vec<Update>, String> {
     if winget_alias().is_none() {
         return Ok(Vec::new()); // not installed, so nothing to say
     }
-    let text = capture_shell(
-        "winget upgrade --include-unknown --accept-source-agreements --disable-interactivity",
-    )
-    .ok_or("winget did not answer")?;
-    Ok(parse_winget(&text))
+    // Looking for updates agrees to nothing on the user's behalf. A source whose terms were never accepted
+    // (the Store, on a new machine) is left out; winget's own source has none.
+    let list = "winget upgrade --include-unknown --disable-interactivity";
+    let text = capture_shell(list).ok_or("winget did not answer")?;
+    let mut found = parse_winget(&text);
+    if found.is_empty() {
+        found = capture_shell(&format!("{list} --source winget")).map(|t| parse_winget(&t)).unwrap_or_default();
+    }
+    Ok(found)
 }
 
 /// Rows are read from their right end: `… name id version available [source]`. Names contain
@@ -375,7 +395,8 @@ fn parse_cargo(text: &str) -> Vec<(String, String)> {
         .filter(|line| !line.starts_with([' ', '\t']))
         .filter_map(|line| {
             let (name, version) = line.trim_end_matches(':').split_once(" v")?;
-            is_package(name).then(|| (name.to_string(), version.trim().to_string()))
+            // `(https://...)` or `(C:\\...)` behind the version: not from crates.io, whose versions say nothing about it.
+            (is_package(name) && !version.contains('(')).then(|| (name.to_string(), version.trim().to_string()))
         })
         .collect()
 }
@@ -492,32 +513,40 @@ type Check = fn() -> Result<Vec<Update>, String>;
 
 /// Every source, checked side by side. `on_source` hears about each one as it answers,
 /// so the window can show WinGet's list while pip is still thinking.
-pub fn list_with(mut on_source: impl FnMut(&str, &Result<Vec<Update>, String>)) -> Updates {
-    let sources: [(&str, Check); 8] = [
-        ("winget", winget),
-        ("scoop", scoop),
-        ("chocolatey", chocolatey),
-        ("npm", npm),
-        ("pip", pip),
-        ("cargo", cargo),
-        ("dotnet", dotnet),
-        ("vcpkg", vcpkg),
+pub fn list_with(on_source: impl FnMut(&str, &Result<Vec<Update>, String>)) -> Updates {
+    check(None, on_source)
+}
+
+/// The same for `only` some sources, to look again before trying a failed update once more.
+pub fn check(only: Option<&[Source]>, mut on_source: impl FnMut(&str, &Result<Vec<Update>, String>)) -> Updates {
+    let sources: [(Source, &str, Check); 8] = [
+        (Source::Winget, "winget", winget),
+        (Source::Scoop, "scoop", scoop),
+        (Source::Chocolatey, "chocolatey", chocolatey),
+        (Source::Npm, "npm", npm),
+        (Source::Pip, "pip", pip),
+        (Source::Cargo, "cargo", cargo),
+        (Source::Dotnet, "dotnet", dotnet),
+        (Source::Vcpkg, "vcpkg", vcpkg),
     ];
     let (sender, receiver) = std::sync::mpsc::channel();
     let mut results = Updates::default();
     std::thread::scope(|scope| {
-        for (name, check) in sources {
+        for (source, name, check) in sources.into_iter().filter(|(source, ..)| only.is_none_or(|o| o.contains(source))) {
             let sender = sender.clone();
             scope.spawn(move || {
-                let _ = sender.send((name, check()));
+                let _ = sender.send((source, name, check()));
             });
         }
         drop(sender);
-        for (name, result) in receiver {
+        for (source, name, result) in receiver {
             let result = result.map(dedup);
             match &result {
                 Ok(found) => results.updates.extend(found.iter().cloned()),
-                Err(reason) => results.warnings.push(format!("{name}: {reason}")),
+                Err(reason) => {
+                    results.warnings.push(format!("{name}: {reason}"));
+                    results.unanswered.push(source);
+                }
             }
             on_source(name, &result);
         }
@@ -566,32 +595,95 @@ pub fn attach(apps: &mut [App], updates: &[Update]) -> Vec<(String, Update)> {
     marked
 }
 
-/// The command that installs the newer version, written for `uninstall::run`.
-pub fn upgrade_command(update: &Update) -> Option<String> {
-    let package = update.id.split_once(':')?.1;
-    if !is_package(package) {
+/// Versions reach the command line too. winget cuts long ones off with an ellipsis, which is no version.
+pub(crate) fn is_version(version: &str) -> bool {
+    !version.is_empty() && version.chars().all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c))
+}
+
+/// `fmt:x64-windows`, the form vcpkg takes on its command line.
+fn is_vcpkg_spec(spec: &str) -> bool {
+    let plain = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c));
+    spec.split_once(':').is_some_and(|(name, triplet)| plain(name) && plain(triplet))
+}
+
+/// The command line that installs the newer version of this one package. Where the package manager can
+/// be told a version it is the one the user was shown.
+pub(crate) fn upgrade_line(update: &Update) -> Option<String> {
+    let (_, package) = update.id.split_once(':')?;
+    let version = &update.available;
+    if update.source == Source::Vcpkg {
+        // Named on its own: without a name `vcpkg upgrade` rebuilds everything that is out of date.
+        return is_vcpkg_spec(package).then(|| Some(format!("\"{}\" upgrade {package} --no-dry-run", to_path(vcpkg_exe())?)))?;
+    }
+    if !is_package(package) || package.starts_with('-') {
         return None;
     }
-    let line = match update.source {
-        Source::Winget => format!(
-            "winget upgrade --id {package} -e --silent --accept-package-agreements --accept-source-agreements"
-        ),
-        Source::Scoop => format!("\"{}\" update {package}", to_path(scoop_shim())?),
-        Source::Chocolatey => format!(
-            "\"{}\" upgrade {package} -y --no-progress",
-            to_path(choco_exe())?
-        ),
-        Source::Npm => format!("npm install -g {package}@latest"),
-        Source::Pip => format!("pip install --upgrade {package}"),
-        Source::Cargo => format!("\"{}\" install {package} --force", to_path(cargo_exe())?),
-        Source::Dotnet => format!("\"{}\" tool update -g {package}", to_path(dotnet_exe())?),
-        Source::Vcpkg => format!("\"{}\" upgrade --no-dry-run", to_path(vcpkg_exe())?),
+    Some(match update.source {
+        Source::Winget => {
+            let unknown = if update.installed.starts_with(|c: char| c.is_ascii_digit()) { "" } else { " --include-unknown" };
+            format!(
+                "winget upgrade --id {package} -e --silent{unknown} --accept-package-agreements --accept-source-agreements --disable-interactivity"
+            )
+        }
+        Source::Scoop => format!("\"{}\" update {package}{}", to_path(scoop_shim())?, if scoop_is_global(package) { " --global" } else { "" }),
+        Source::Chocolatey => format!("\"{}\" upgrade {package} -y --no-progress --no-color", to_path(choco_exe())?),
+        _ if !is_version(version) => return None,
+        Source::Npm => format!("npm install -g {package}@{version}"),
+        // Without `--no-user` pip quietly installs a second copy for this user when it may not write to
+        // the first; and `pip.exe` cannot replace itself, Python has to do that.
+        Source::Pip => {
+            let scope = if update.per_user { "--user" } else { "--no-user" };
+            let pip = if package.eq_ignore_ascii_case("pip") { "python -m pip" } else { "pip" };
+            format!("{pip} install --upgrade {package}=={version} {scope} --progress-bar raw --no-input --disable-pip-version-check")
+        }
+        Source::Cargo => format!("\"{}\" install {package} --version {version} --force", to_path(cargo_exe())?),
+        Source::Dotnet => format!("\"{}\" tool update -g {package} --version {version}", to_path(dotnet_exe())?),
         _ => return None,
-    };
-    Some(format!(
-        "{} /c {line}",
-        crate::ops::system32("cmd.exe").display()
-    ))
+    })
+}
+
+/// Installed with `--global` and not also for the user: only an administrator can update it.
+pub(crate) fn scoop_is_global(package: &str) -> bool {
+    let user = scoop_shim().and_then(|s| Some(s.parent()?.parent()?.join("apps").join(package)));
+    let global = env_dir("SCOOP_GLOBAL").or_else(|| env_dir("ProgramData").map(|p| p.join("scoop")));
+    !user.is_some_and(|p| p.is_dir()) && global.is_some_and(|p| p.join("apps").join(package).is_dir())
+}
+
+/// Where package managers run: a folder without project files, which some of them would act on (vcpkg
+/// refuses to upgrade beside a `vcpkg.json`, npm and pip read settings from the current folder).
+pub(crate) fn working_dir() -> Option<PathBuf> {
+    env_dir("SystemRoot").map(|d| d.join("System32")).filter(|d| d.is_dir())
+}
+
+/// What vcpkg would remove and rebuild to upgrade `updates`: the packages themselves and everything
+/// installed that depends on them. Nothing is changed.
+pub fn vcpkg_plan(updates: &[Update]) -> Result<Vec<String>, String> {
+    let specs: Vec<&str> = updates.iter().filter(|u| u.source == Source::Vcpkg).filter_map(|u| u.id.split_once(':')).map(|(_, s)| s).collect();
+    if specs.is_empty() || !specs.iter().all(|s| is_vcpkg_spec(s)) {
+        return Err("no upgrade command for this package".into());
+    }
+    let exe = to_path(vcpkg_exe()).ok_or("vcpkg was not found")?;
+    let mut args = vec!["upgrade"];
+    args.extend(&specs);
+    let plan = parse_vcpkg_plan(&capture(&exe, &args).ok_or("vcpkg upgrade did not answer")?);
+    if plan.is_empty() { Err("vcpkg gave no plan for this upgrade".into()) } else { Ok(plan) }
+}
+
+/// `    fmt[core]:x64-windows@10.2.1` and `  * spdlog:x64-windows@1.14.1`, whatever the headings above say.
+fn parse_vcpkg_plan(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines().filter(|l| l.starts_with("  ")) {
+        let item = line.trim().trim_start_matches("* ");
+        let spec = item.split_whitespace().next().unwrap_or_default();
+        let (name, rest) = spec.split_once(':').unwrap_or_default();
+        let (name, triplet) = (name.split('[').next().unwrap_or_default(), rest.split('@').next().unwrap_or_default());
+        let package = format!("{name}:{triplet}");
+        // Listed twice when it is removed first and rebuilt after.
+        if is_vcpkg_spec(&package) && !out.contains(&package) {
+            out.push(package);
+        }
+    }
+    out
 }
 
 fn dotnet_exe() -> Option<PathBuf> {
@@ -726,6 +818,35 @@ The following packages differ from their port versions:\n    fmt:x64-windows 9.1
     }
 
     #[test]
+    fn vcpkg_upgrades_only_what_was_chosen_and_shows_what_that_rebuilds() {
+        assert!(is_vcpkg_spec("fmt:x64-windows") && is_vcpkg_spec("boost-asio:x64-windows-static"));
+        assert!(!is_vcpkg_spec("fmt") && !is_vcpkg_spec("fmt:") && !is_vcpkg_spec("fmt:x64 --no-dry-run") && !is_vcpkg_spec("a:b:c"));
+        let plan = "The following packages will be rebuilt:\n    fmt:x64-windows@10.2.1\n  * spdlog[core,fmt]:x64-windows@1.14.1#1\n\
+Additional packages (*) will be modified to complete this operation.\nIf you are sure, run with --no-dry-run.\n";
+        assert_eq!(parse_vcpkg_plan(plan), ["fmt:x64-windows", "spdlog:x64-windows"]);
+    }
+
+    #[test]
+    fn upgrade_lines_name_one_package_and_the_version_shown() {
+        let line = |source, package: &str, available: &str| upgrade_line(&update(source, package, package, "1.0", available));
+        assert_eq!(line(Source::Npm, "@scope/pkg", "2.0.0").as_deref(), Some("npm install -g @scope/pkg@2.0.0"));
+        assert!(line(Source::Pip, "requests", "2.34.2").unwrap().starts_with("pip install --upgrade requests==2.34.2 --no-user"));
+        assert!(line(Source::Pip, "pip", "26.1").unwrap().starts_with("python -m pip install"));
+        assert!(!line(Source::Winget, "7zip.7zip", "26.06").unwrap().contains("--include-unknown"));
+        assert!(upgrade_line(&update(Source::Winget, "A.B", "A", "Unknown", "2")).unwrap().contains("--include-unknown"));
+        for (package, version) in [("a&calc", "1"), ("--index-url", "1"), ("a", "1&calc"), ("a", "1.2\u{2026}"), ("a", "")] {
+            assert_eq!(line(Source::Npm, package, version), None, "{package} {version}");
+        }
+    }
+
+    #[test]
+    fn json_is_found_behind_notices_with_brackets() {
+        let text = "Could not fetch URL (SSLError(8, '[SSL: EOF]')) - skipping\n[{\"name\": \"a\", \"version\": \"1\", \"latest_version\": \"2\"}]\n[notice] x";
+        assert_eq!(parse_pip(text).len(), 1);
+        assert!(parse_cargo("tool v1.0.0 (https://github.com/x/tool#abc):\n    tool.exe\n").is_empty());
+    }
+
+    #[test]
     fn scoop_status_becomes_updates() {
         let found = parse_scoop(SCOOP);
         assert_eq!(found.len(), 2, "{found:?}");
@@ -807,6 +928,7 @@ The following packages differ from their port versions:\n    fmt:x64-windows 9.1
                 name: "xmake".into(),
                 installed: "3.0.6".into(),
                 available: "3.0.8".into(),
+                per_user: false,
             },
             Update {
                 id: "WINGET:7zip.7zip".into(),
@@ -814,6 +936,7 @@ The following packages differ from their port versions:\n    fmt:x64-windows 9.1
                 name: "7-Zip".into(),
                 installed: "26.02".into(),
                 available: "26.06".into(),
+                per_user: false,
             },
             Update {
                 id: "WINGET:copy.copy".into(),
@@ -821,6 +944,7 @@ The following packages differ from their port versions:\n    fmt:x64-windows 9.1
                 name: "Copy".into(),
                 installed: "1".into(),
                 available: "2".into(),
+                per_user: false,
             },
         ];
         attach(&mut apps, &updates);

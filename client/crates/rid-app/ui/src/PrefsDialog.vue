@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
-import { api } from "./api";
+import { open } from "@tauri-apps/plugin-dialog";
+import { api, formatSize, localMessage } from "./api";
 import { type MsgKey, t } from "./i18n";
 import PrefRow from "./PrefRow.vue";
 import { prefs, saveError, savePrefs } from "./prefs";
@@ -71,6 +72,41 @@ async function toggleContextMenu() {
   await readContextMenu();
 }
 
+/* Downloads: the folder is checked before it is taken over; deleting concerns only what RID put there. */
+const downloads = reactive({ folder: "", files: 0, size: 0, busy: false, error: "", done: "" });
+async function readDownloads() {
+  const found = await api.downloadsOverview(prefs.downloadFolder);
+  Object.assign(downloads, { folder: found.folder, files: found.files, size: found.size_kb });
+}
+async function withDownloads(work: () => Promise<void>) {
+  Object.assign(downloads, { busy: true, error: "", done: "" });
+  try {
+    await work();
+    await readDownloads();
+  } catch (e) {
+    downloads.error = localMessage(String(e));
+  } finally {
+    downloads.busy = false;
+  }
+}
+const setDownloadFolder = (folder: string) =>
+  withDownloads(async () => {
+    await api.downloadsCheck(folder);
+    prefs.downloadFolder = folder;
+  });
+async function pickDownloadFolder() {
+  const folder = await open({ directory: true });
+  if (typeof folder === "string") await setDownloadFolder(folder);
+}
+async function cleanDownloads() {
+  if (!(await confirmBox(t("dl.cleanAsk", downloads.files, formatSize(downloads.size))))) return;
+  await withDownloads(async () => {
+    const result = await api.downloadsClean(null);
+    downloads.done = t("dl.cleaned", result.files);
+    if (result.kept.length) downloads.error = t("dl.kept", result.kept.map(([path, why]) => `${path} (${t(`dl.why.${why}`)})`).join("\n"));
+  });
+}
+
 /* The AI provider is edited as a whole and applied once it checks out; the key goes to Credential Manager. */
 const ai = reactive({ enabled: prefs.ai.enabled, baseUrl: prefs.ai.baseUrl, model: prefs.ai.model, key: "" });
 const aiState = reactive({ keySaved: false, error: "", busy: false, done: false });
@@ -138,6 +174,7 @@ function onCancel(e: Event) {
 onMounted(() => {
   dialog.value?.showModal();
   void readContextMenu();
+  void withDownloads(async () => {});
   api.aiKeySaved().then((saved) => (aiState.keySaved = saved), console.error);
 });
 onUnmounted(() => returnFocus?.isConnected && returnFocus.focus());
@@ -246,6 +283,22 @@ onUnmounted(() => returnFocus?.isConnected && returnFocus.focus());
             <PrefRow :label="t('prefs.checkAppUpdates')" :desc="t('prefs.checkAppUpdatesDesc')" for="pref-apps">
               <input id="pref-apps" v-model="prefs.checkAppUpdates" class="switch" type="checkbox" role="switch" />
             </PrefRow>
+          </section>
+          <section class="pref-group">
+            <h4>{{ t("dl.group") }}</h4>
+            <PrefRow :label="t('dl.folder')" :desc="t('dl.folderDesc')" wide>
+              <p class="pref-path" :title="downloads.folder">{{ downloads.folder }}</p>
+              <div class="pref-buttons">
+                <button type="button" class="btn" :disabled="downloads.busy" @click="pickDownloadFolder">{{ t("dl.choose") }}</button>
+                <button v-if="prefs.downloadFolder" type="button" class="btn" :disabled="downloads.busy" @click="setDownloadFolder('')">{{ t("dl.default") }}</button>
+              </div>
+            </PrefRow>
+            <PrefRow :label="t('dl.keep')" :desc="t('dl.keepDesc')"><RSelect v-model="prefs.downloadKeep" :options="retention" :label="t('dl.keep')" /></PrefRow>
+            <PrefRow :label="downloads.files ? t('dl.now', downloads.files, formatSize(downloads.size)) : t('dl.none')" :desc="t('dl.nowDesc')">
+              <button type="button" class="btn" :disabled="downloads.busy || !downloads.files" @click="cleanDownloads">{{ t("dl.clean") }}</button>
+            </PrefRow>
+            <p v-if="downloads.done" class="pref-ok" role="status">{{ downloads.done }}</p>
+            <p v-if="downloads.error" class="pref-error" role="alert">{{ downloads.error }}</p>
           </section>
         </template>
 

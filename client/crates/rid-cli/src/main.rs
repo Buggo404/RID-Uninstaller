@@ -463,17 +463,19 @@ fn update_all() -> Result<(), Failure> {
     let cancel = AtomicBool::new(false);
     let mut failures = 0;
     for update in &found.updates {
-        let Some(command) = rid_core::updates::upgrade_command(update) else {
-            eprintln!("no upgrade command for {}", update.id);
-            failures += 1;
-            continue;
-        };
         print!("{:<40.40} ", update.name);
         let _ = io::stdout().flush();
-        match uninstall::run(&command, &cancel) {
-            Ok(outcome) if outcome.exit_code == 0 => println!("ok"),
-            Ok(outcome) => {
-                println!("failed (exit code {})", outcome.exit_code);
+        let mut last = String::new();
+        let outcome = rid_core::upgrade::run(update, &cancel, &mut |output| {
+            if let Some(line) = output.lines.last() {
+                last = line.clone();
+            }
+        });
+        match outcome {
+            Ok(done) if done.reboot => println!("ok (restart Windows to finish)"),
+            Ok(done) if done.ok => println!("ok"),
+            Ok(done) => {
+                println!("failed (exit code {}): {last}", done.exit_code);
                 failures += 1;
             }
             Err(e) => {

@@ -33,7 +33,7 @@ use crate::paths::Scope;
 use crate::pipe::{self, Reader, Writer};
 use crate::safety::{Roots, norm, within};
 use crate::scan::{self, Target};
-use crate::{procs, rules, shell, startup, trace, traced, uninstall, updates};
+use crate::{procs, rules, shell, startup, trace, traced, uninstall, updates, upgrade};
 
 /// The command-line switch that starts a helper.
 pub const SWITCH: &str = "--rid-worker";
@@ -241,8 +241,10 @@ impl Executor {
                 to_value(failed)
             }
             Job::Upgrade { update } => {
-                let command = updates::upgrade_command(&update).ok_or("no upgrade command for this package")?;
-                to_value(uninstall::run(&command, cancel).map_err(err)?)
+                if !upgrade_needs_admin(&update) {
+                    return Err("this package is not updated with administrator rights".into());
+                }
+                to_value(upgrade::run(&update, cancel, &mut |output| emit(serde_json::to_value(output).unwrap_or(Value::Null)))?)
             }
         }
     }
@@ -283,7 +285,11 @@ pub fn startup_add_needs_admin(to: startup::AddTo) -> bool {
 }
 
 pub fn upgrade_needs_admin(update: &updates::Update) -> bool {
-    update.source == inventory::Source::Chocolatey
+    match update.source {
+        inventory::Source::Chocolatey => true,
+        inventory::Source::Scoop => update.id.split_once(':').is_some_and(|(_, package)| updates::scoop_is_global(package)),
+        _ => false,
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -525,7 +531,7 @@ fn call(conn: &mut Conn, running: &Mutex<Option<(Arc<Mutex<Writer>>, u64)>>, job
 }
 
 /// Error 1223: the user said no to the UAC prompt.
-const DECLINED: &str = "Administrator rights were not granted.";
+pub const DECLINED: &str = "Administrator rights were not granted.";
 
 /// Starts a helper through UAC and waits for it to join.
 fn start(parent: isize) -> Result<Conn, String> {

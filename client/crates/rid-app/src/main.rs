@@ -12,7 +12,7 @@ use rid_core::safety::Roots;
 use rid_core::scan::{self, Leftover, Target};
 use rid_core::paths::Scope;
 use rid_core::worker::{self, Job};
-use rid_core::{ai, elevation, facts, icons, installer, orphans, owner, paths, rules, secrets, shell, startup, traced, uninstall, updates};
+use rid_core::{ai, downloads, elevation, facts, icons, installer, orphans, owner, paths, rules, secrets, shell, startup, traced, uninstall, updates, upgrade};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{Emitter, Manager};
@@ -33,7 +33,17 @@ struct AppState {
     /// Programs an earlier list had and the current one does not: a list read while a removal is
     /// still being worked on must not take away the details it works from.
     gone: Mutex<Vec<App>>,
+    /// The change to the system being made now. One at a time: an update and an uninstall would fight
+    /// over Windows Installer and over each other's files.
+    activity: Mutex<Option<Activity>>,
+    /// Stops the activity at hand. Set through `stop`, which names the activity it means.
     cancel: AtomicBool,
+    /// Lets the update at hand finish and starts no other.
+    stop_after: AtomicBool,
+    /// The user chose to quit although something is running.
+    quitting: AtomicBool,
+    /// What the last check offered. Updates are installed from here: the window only names them.
+    offered: Mutex<Vec<updates::Update>>,
     /// Administrator work: in this process when it is elevated, otherwise in a helper started through UAC.
     elevated: worker::Elevated,
     /// The list read while the window was still starting, for the first `list_apps`.
@@ -43,6 +53,55 @@ struct AppState {
 }
 
 type State<'a> = tauri::State<'a, AppState>;
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Activity {
+    Uninstall,
+    Trace,
+    Upgrade,
+    /// Removing leftovers or entries, restoring, reverting an installation.
+    Remove,
+}
+
+const BUSY: &str = "another task is still running";
+
+/// Held while an activity runs.
+struct Working<'a>(&'a AppState);
+
+impl Drop for Working<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut activity) = self.0.activity.lock() {
+            *activity = None;
+        }
+    }
+}
+
+impl AppState {
+    fn begin(&self, activity: Activity) -> CmdResult<Working<'_>> {
+        let mut now = self.activity.lock().map_err(err)?;
+        if now.is_some() {
+            return Err(BUSY.into());
+        }
+        *now = Some(activity);
+        self.cancel.store(false, Ordering::Relaxed);
+        self.stop_after.store(false, Ordering::Relaxed);
+        Ok(Working(self))
+    }
+
+    fn activity(&self) -> Option<Activity> {
+        self.activity.lock().ok().and_then(|a| *a)
+    }
+
+    /// Stops `activity` if that is what runs; a late click never hits whatever came after it.
+    fn stop(&self, activity: Activity) {
+        let Ok(now) = self.activity.lock() else { return };
+        if *now == Some(activity) {
+            self.cancel.store(true, Ordering::Relaxed);
+            self.elevated.cancel();
+        }
+    }
+}
 
 fn known(state: &AppState, ids: &[String]) -> CmdResult<Vec<App>> {
     let found: CmdResult<Vec<App>> = {
@@ -142,6 +201,7 @@ fn trace_run(app: tauri::AppHandle, state: State, path: String, arguments: Strin
     if !Path::new(&path).is_file() {
         return Err(format!("no such file: {path}"));
     }
+    let _working = state.begin(Activity::Trace)?;
     let is_msi = Path::new(&path).extension().is_some_and(|x| x.eq_ignore_ascii_case("msi"));
     let command = match is_msi {
         true => format!("msiexec.exe /i \"{path}\" {arguments}"),
@@ -164,6 +224,7 @@ fn trace_save(state: State, app_id: Option<String>, custom_name: Option<String>,
 /// Undoes the installation just recorded: removes everything it created.
 #[tauri::command(async)]
 fn trace_revert(state: State) -> CmdResult<Report> {
+    let _working = state.begin(Activity::Remove)?;
     state.elevated.run(Job::TraceRevert, &mut |_| {})
 }
 
@@ -352,6 +413,9 @@ async fn check_update(app: tauri::AppHandle) -> CmdResult<Option<Release>> {
 /// this program, replaces it and starts it again.
 #[tauri::command]
 async fn install_update(app: tauri::AppHandle) -> CmdResult {
+    if app.state::<AppState>().activity().is_some() {
+        return Err(BUSY.into());
+    }
     if rid_core::paths::is_portable() {
         return shell::open_url(DOWNLOADS).map_err(err);
     }
@@ -455,7 +519,7 @@ struct RunResult {
 #[tauri::command(async)]
 fn uninstall_run(state: State, id: String, modify: bool, quiet: bool) -> CmdResult<RunResult> {
     let app = known(&state, std::slice::from_ref(&id))?.remove(0);
-    state.cancel.store(false, Ordering::Relaxed);
+    let _working = state.begin(Activity::Uninstall)?;
     let elevated = || state.elevated.run::<uninstall::Outcome>(Job::Uninstall { app_id: id.clone(), modify, quiet }, &mut |_| {});
     let outcome = if !elevation::is_elevated() && worker::uninstall_needs_admin(&app, &Roots::from_system()) {
         elevated()?
@@ -473,9 +537,22 @@ fn uninstall_run(state: State, id: String, modify: bool, quiet: bool) -> CmdResu
 }
 
 #[tauri::command]
-fn uninstall_cancel(state: State) {
-    state.cancel.store(true, Ordering::Relaxed);
-    state.elevated.cancel();
+fn cancel_task(state: State, activity: Activity) {
+    state.stop(activity);
+}
+
+/// Stops what is running and closes the window, after the user was asked.
+#[tauri::command(async)]
+fn quit_anyway(window: tauri::WebviewWindow, state: State) -> CmdResult {
+    if let Some(activity) = state.activity() {
+        state.stop(activity);
+    }
+    let patience = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while state.activity().is_some() && std::time::Instant::now() < patience {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    state.quitting.store(true, Ordering::Relaxed);
+    window.close().map_err(err)
 }
 
 /// For each program, whether it can be uninstalled without any window appearing.
@@ -511,52 +588,205 @@ struct UpdatesReport {
 fn updates_list(app: tauri::AppHandle, state: State) -> CmdResult<UpdatesReport> {
     let found = updates::list_with(|source, result| {
         let list = result.as_ref().map(Vec::as_slice).unwrap_or_default();
+        // The window shows these at once, so they can be chosen while other sources are still being asked.
+        if let Ok(mut offered) = state.offered.lock() {
+            offered.retain(|u| !list.iter().any(|new| new.id == u.id));
+            offered.extend_from_slice(list);
+        }
         let _ = app.emit("updates-source", (source.to_string(), list.to_vec(), result.as_ref().err().cloned()));
     });
     let mut apps = state.apps.lock().map_err(err)?.clone();
     let badges = updates::attach(&mut apps, &found.updates);
+    *state.offered.lock().map_err(err)? = found.updates.clone();
     Ok(UpdatesReport { updates: found.updates, warnings: found.warnings, badges })
+}
+
+#[derive(Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum UpgradeState {
+    Done,
+    /// Looked at again before a retry: nothing left to update.
+    Current,
+    Failed,
+    Cancelled,
+    NotRun,
 }
 
 #[derive(Serialize, Clone)]
 struct UpgradeResult {
     id: String,
-    ok: bool,
+    state: UpgradeState,
+    exit_code: Option<u32>,
+    reboot: bool,
+    advice: Option<upgrade::Advice>,
     message: String,
+    /// Where a copy was saved.
+    folder: Option<String>,
 }
 
-/// Installs the newer versions one after another, reporting each as it finishes.
+impl UpgradeResult {
+    fn new(id: &str) -> UpgradeResult {
+        UpgradeResult { id: id.into(), state: UpgradeState::Failed, exit_code: None, reboot: false, advice: None, message: String::new(), folder: None }
+    }
+
+    fn set(&mut self, done: &upgrade::Done) {
+        self.state = match () {
+            _ if done.cancelled => UpgradeState::Cancelled,
+            _ if done.ok => UpgradeState::Done,
+            _ => UpgradeState::Failed,
+        };
+        (self.exit_code, self.reboot, self.advice) = (Some(done.exit_code), done.reboot, done.advice);
+    }
+}
+
+/// What the window hears as `upgrade-event` while updates are installed.
+#[derive(Serialize, Clone)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum UpgradeEvent {
+    Start {
+        id: String,
+    },
+    Output {
+        id: String,
+        #[serde(flatten)]
+        output: upgrade::Output,
+    },
+    End(UpgradeResult),
+}
+
+/// Installs the updates named by `ids`, one after another, as the last check offered them. A `retry`
+/// first asks their package managers again, so that what has been updated meanwhile is left alone.
 #[tauri::command(async)]
-fn upgrade_run(app: tauri::AppHandle, state: State, updates: Vec<updates::Update>) -> CmdResult<Vec<UpgradeResult>> {
-    state.cancel.store(false, Ordering::Relaxed);
-    let mut results = Vec::new();
-    for update in updates {
-        let id = update.id.clone();
-        let outcome = if worker::upgrade_needs_admin(&update) && !elevation::is_elevated() {
-            state.elevated.run::<uninstall::Outcome>(Job::Upgrade { update }, &mut |_| {})
-        } else {
-            match updates::upgrade_command(&update) {
-                None => Err("no upgrade command for this package".to_string()),
-                Some(command) => uninstall::run(&command, &state.cancel).map_err(err),
+fn upgrade_run(app: tauri::AppHandle, state: State, ids: Vec<String>, retry: bool) -> CmdResult {
+    let _working = state.begin(Activity::Upgrade)?;
+    let tell = |event: UpgradeEvent| {
+        let _ = app.emit("upgrade-event", event);
+    };
+    let known: Vec<updates::Update> = state.offered.lock().map_err(err)?.iter().filter(|u| ids.contains(&u.id)).cloned().collect();
+    let mut unanswered = Vec::new();
+    let mut offered = known.clone();
+    if retry {
+        let mut sources: Vec<inventory::Source> = known.iter().map(|u| u.source).collect();
+        sources.dedup();
+        let again = updates::check(Some(&sources), |_, _| {});
+        let mut all = state.offered.lock().map_err(err)?;
+        all.retain(|u| !sources.contains(&u.source) || again.unanswered.contains(&u.source));
+        all.extend(again.updates.iter().cloned());
+        offered = again.updates;
+        unanswered = again.unanswered;
+    }
+    let mut declined = false;
+    for id in ids {
+        let mut result = UpgradeResult::new(&id);
+        let before = known.iter().find(|u| u.id == id);
+        if state.cancel.load(Ordering::Relaxed) || state.stop_after.load(Ordering::Relaxed) {
+            result.state = UpgradeState::NotRun;
+        } else if let Some(update) = offered.iter().find(|u| u.id == id) {
+            let needs_admin = worker::upgrade_needs_admin(update) && !elevation::is_elevated();
+            if needs_admin && declined {
+                // Asked once and refused; asking again for every package would not be an answer.
+                result.state = UpgradeState::NotRun;
+                result.message = worker::DECLINED.into();
+            } else {
+                tell(UpgradeEvent::Start { id: id.clone() });
+                let mut output = |output: upgrade::Output| tell(UpgradeEvent::Output { id: id.clone(), output });
+                let outcome = if needs_admin {
+                    state.elevated.run::<upgrade::Done>(Job::Upgrade { update: update.clone() }, &mut |event| {
+                        // Cancelled while the UAC prompt was up: there was no job yet that could be told.
+                        if state.cancel.load(Ordering::Relaxed) {
+                            state.elevated.cancel();
+                        }
+                        if let Ok(o) = serde_json::from_value(event) {
+                            output(o);
+                        }
+                    })
+                } else {
+                    upgrade::run(update, &state.cancel, &mut output)
+                };
+                match outcome {
+                    Ok(done) => result.set(&done),
+                    Err(e) => {
+                        declined |= e == worker::DECLINED;
+                        result.message = e;
+                    }
+                }
             }
-        };
-        let (ok, message) = match outcome {
-            Ok(outcome) if outcome.cancelled => (false, "cancelled".to_string()),
-            Ok(outcome) if outcome.exit_code == 0 => (true, String::new()),
-            Ok(outcome) => (false, format!("exit code {}", outcome.exit_code)),
-            Err(e) => (false, e),
-        };
-        let cancelled = message == "cancelled";
-        let result = UpgradeResult { id, ok, message };
-        let _ = app.emit("upgrade-done", result.clone());
-        results.push(result);
-        if cancelled {
-            break;
+        } else if before.is_some_and(|u| !unanswered.contains(&u.source)) {
+            result.state = UpgradeState::Current;
+        } else {
+            result.message = "this update could not be found again".into();
         }
+        tell(UpgradeEvent::End(result));
     }
     // The installed versions have changed: read them again for the next list.
     inventory::warm_up();
-    Ok(results)
+    Ok(())
+}
+
+/// Saves a copy of the newer versions named by `ids`, one after another, without installing them. Told and
+/// stopped like `upgrade_run`, but a run of its own: a copy that fails says nothing about an update.
+#[tauri::command(async)]
+fn package_save(app: tauri::AppHandle, state: State, ids: Vec<String>, folder: String) -> CmdResult {
+    let _working = state.begin(Activity::Upgrade)?;
+    let tell = |event: UpgradeEvent| {
+        let _ = app.emit("upgrade-event", event);
+    };
+    let offered = state.offered.lock().map_err(err)?.clone();
+    for id in ids {
+        let mut result = UpgradeResult::new(&id);
+        if state.cancel.load(Ordering::Relaxed) || state.stop_after.load(Ordering::Relaxed) {
+            result.state = UpgradeState::NotRun;
+        } else if let Some(update) = offered.iter().find(|u| u.id == id) {
+            tell(UpgradeEvent::Start { id: id.clone() });
+            match downloads::save(update, &folder, &state.cancel, &mut |output| tell(UpgradeEvent::Output { id: id.clone(), output })) {
+                Ok((done, at)) => {
+                    result.set(&done);
+                    result.folder = at.map(|p| p.to_string_lossy().into_owned());
+                }
+                Err(e) => result.message = e,
+            }
+        } else {
+            result.message = "this update could not be found again".into();
+        }
+        tell(UpgradeEvent::End(result));
+    }
+    Ok(())
+}
+
+/// Whether downloads can be kept below this folder.
+#[tauri::command(async)]
+fn downloads_check(folder: String) -> CmdResult {
+    downloads::check(&folder).map_err(err)
+}
+
+#[tauri::command(async)]
+fn downloads_overview(folder: String) -> CmdResult<downloads::Overview> {
+    downloads::overview(&folder).map_err(err)
+}
+
+/// Deletes what RID downloaded: all of it, or what is older than `days`. Not while something is being downloaded.
+#[tauri::command(async)]
+fn downloads_clean(state: State, days: Option<u64>) -> CmdResult<downloads::Cleaned> {
+    let _working = state.begin(Activity::Remove)?;
+    downloads::clean(days).map_err(err)
+}
+
+/// Starts no further update; `now` also ends the one at hand.
+#[tauri::command]
+fn upgrade_stop(state: State, now: bool) {
+    if state.activity() == Some(Activity::Upgrade) {
+        state.stop_after.store(true, Ordering::Relaxed);
+        if now {
+            state.stop(Activity::Upgrade);
+        }
+    }
+}
+
+/// The packages vcpkg would rebuild for these updates, to be shown before anything is done.
+#[tauri::command(async)]
+fn vcpkg_plan(state: State, ids: Vec<String>) -> CmdResult<Vec<String>> {
+    let chosen: Vec<updates::Update> = state.offered.lock().map_err(err)?.iter().filter(|u| ids.contains(&u.id)).cloned().collect();
+    updates::vcpkg_plan(&chosen)
 }
 
 #[derive(Serialize)]
@@ -679,6 +909,7 @@ fn remove(state: &AppState, label: &str, ids: &[String], apps: &[App], targets: 
 
 #[tauri::command(async)]
 fn remove_leftovers(state: State, label: String, ids: Vec<String>, targets: Vec<Target>, permanent: bool) -> CmdResult<Report> {
+    let _working = state.begin(Activity::Remove)?;
     let apps = known(&state, &ids)?;
     remove(&state, &label, &ids, &apps, &targets, permanent)
 }
@@ -693,6 +924,7 @@ fn scan_orphans() -> CmdResult<orphans::Report> {
 
 #[tauri::command(async)]
 fn remove_orphans(state: State, targets: Vec<Target>, permanent: bool) -> CmdResult<Report> {
+    let _working = state.begin(Activity::Remove)?;
     let roots = Roots::from_system();
     let (mine, machine) = if elevation::is_elevated() { (Vec::new(), targets.clone()) } else { ops::split_by_scope(&targets, &roots) };
     let user_report = if mine.is_empty() {
@@ -719,6 +951,7 @@ fn remove_orphans(state: State, targets: Vec<Target>, permanent: bool) -> CmdRes
 /// Removes only the entries from the installed-programs list, nothing else.
 #[tauri::command(async)]
 fn remove_entries(state: State, label: String, ids: Vec<String>) -> CmdResult<Report> {
+    let _working = state.begin(Activity::Remove)?;
     let targets: Vec<Target> = known(&state, &ids)?
         .iter()
         .filter(|a| !a.reg_path.is_empty())
@@ -740,6 +973,7 @@ fn batch_needs_admin(id: &str) -> CmdResult<bool> {
 
 #[tauri::command(async)]
 fn quarantine_restore(state: State, id: String) -> CmdResult<Vec<String>> {
+    let _working = state.begin(Activity::Remove)?;
     if batch_needs_admin(&id)? {
         return state.elevated.run(Job::Restore { batch: id }, &mut |_| {});
     }
@@ -925,9 +1159,15 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .on_window_event(|window, event| {
-            if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let state = window.state::<AppState>();
+                if state.activity().is_some() && !state.quitting.load(Ordering::Relaxed) {
+                    api.prevent_close();
+                    let _ = window.emit("close-busy", ());
+                    return;
+                }
                 save_window(window);
-                window.state::<AppState>().elevated.close();
+                state.elevated.close();
             }
         })
         .manage(AppState { prefetch: Mutex::new(Some(std::thread::spawn(inventory::list))), ..AppState::default() })
@@ -975,12 +1215,19 @@ fn main() {
             ai_problem,
             save_text_file,
             uninstall_run,
-            uninstall_cancel,
+            cancel_task,
+            quit_anyway,
+            upgrade_stop,
+            vcpkg_plan,
             quiet_support,
             installer_of,
             installer_hint,
             updates_list,
             upgrade_run,
+            package_save,
+            downloads_check,
+            downloads_overview,
+            downloads_clean,
             scan_leftovers,
             processes,
             kill_processes,

@@ -41,4 +41,7 @@ export async function loadPrefs() {
   const keep = () => api.quarantinePurgeOld(prefs.quarantine === "never" ? null : Number(prefs.quarantine)).catch(console.error);
   keep();
   watch(() => prefs.quarantine, keep);
+  // Only at start: a period tried out in Preferences does not delete anything yet. "Never" still clears
+  // what an interrupted download left, hence a period nothing reaches.
+  api.downloadsClean(prefs.downloadKeep === "never" ? 36500 : Number(prefs.downloadKeep)).catch(console.error);
 }

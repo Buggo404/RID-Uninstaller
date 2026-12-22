@@ -4,13 +4,13 @@ use std::io;
 use std::path::Path;
 
 use serde::Serialize;
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW,
-    TerminateProcess,
+    GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
 use windows::core::PWSTR;
 
@@ -107,6 +107,60 @@ pub fn kill(pid: u32, dir: &Path) -> io::Result<()> {
     }
 }
 
+fn started(process: &Handle) -> Option<u64> {
+    let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: the handle is open for queries and all four times are valid for writing.
+    unsafe { GetProcessTimes(process.0, &mut created, &mut exited, &mut kernel, &mut user) }.ok()?;
+    Some(u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime))
+}
+
+/// Ends what `root` started, and what that started, and waits a moment for it to be gone. For programs a job
+/// object does not hold: Windows starts packaged ones (`winget`) outside their parent's job. The caller keeps
+/// a handle to `root`, so its id still means the same process. Elevated processes are out of reach.
+pub(crate) fn kill_descendants(root: u32) {
+    const ACCESS: u32 = PROCESS_QUERY_LIMITED_INFORMATION.0 | PROCESS_TERMINATE.0 | PROCESS_SYNCHRONIZE.0;
+    let open = |pid: u32| {
+        // SAFETY: the returned handle is owned by `Handle`.
+        unsafe { OpenProcess(windows::Win32::System::Threading::PROCESS_ACCESS_RIGHTS(ACCESS), false, pid) }.ok().map(Handle)
+    };
+    let mut pairs = Vec::new();
+    // SAFETY: `entry.dwSize` is set as the API requires; the snapshot handle is owned by `Handle`.
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return };
+        let snapshot = Handle(snapshot);
+        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(snapshot.0, &mut entry).is_ok();
+        while more {
+            pairs.push((entry.th32ParentProcessID, entry.th32ProcessID));
+            more = Process32NextW(snapshot.0, &mut entry).is_ok();
+        }
+    }
+    let Some(root_time) = open(root).as_ref().and_then(started) else { return };
+    let mut parents = vec![(root, root_time)];
+    let mut found = Vec::new();
+    while let Some((parent, parent_time)) = parents.pop() {
+        for &(_, pid) in pairs.iter().filter(|(p, pid)| *p == parent && *pid != parent && *pid != std::process::id()) {
+            let Some(process) = open(pid) else { continue };
+            // A parent's id can have been used before by another process, whose children are older than it.
+            let Some(time) = started(&process).filter(|t| *t >= parent_time) else { continue };
+            parents.push((pid, time));
+            found.push(process);
+        }
+    }
+    for process in &found {
+        // SAFETY: a handle opened for termination and owned by `found`.
+        unsafe {
+            let _ = TerminateProcess(process.0, 1);
+        }
+    }
+    for process in &found {
+        // SAFETY: the same handle, opened for waiting too.
+        unsafe {
+            WaitForSingleObject(process.0, 2000);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,5 +181,19 @@ mod tests {
         assert!(child.try_wait().unwrap().is_none(), "must still be running after a refused kill");
         kill(child.id(), &system32).unwrap();
         assert!(!child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn descendants_end_without_a_job() {
+        let mut child = std::process::Command::new(crate::ops::system32("cmd.exe"))
+            .args(["/d", "/c", "cmd /d /c ping -n 47 127.0.0.1 >nul"])
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        let begun = std::time::Instant::now();
+        kill_descendants(child.id());
+        // The outer one only waited for the others.
+        child.wait().unwrap();
+        assert!(begun.elapsed() < std::time::Duration::from_secs(5));
     }
 }

@@ -9,10 +9,14 @@ import {
   type StartupItem,
   type TraceRecord,
   type UpdateItem,
-  type UpgradeResult,
   api,
+  localMessage,
+  canSave,
 } from "./api";
+import { t } from "./i18n";
 import { prefs } from "./prefs";
+import { confirmBox, notify } from "./ui";
+import { type Task, type UpgradeEvent, applyEvent, finished, newTask, reset, retryable } from "./upgradeTasks";
 
 // shortcut: a fixed window of days, make it a preference if people ask for another.
 const RECENT_DAYS = 7;
@@ -310,37 +314,77 @@ export const upgradeOf = reactive(new Map<string, UpdateItem>());
 const byName = (a: UpdateItem, b: UpdateItem) => a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true });
 const uniqueUpdates = (list: UpdateItem[]) => [...new Map(list.map((u) => [u.id, u])).values()].sort(byName);
 
-/** Progress and failures of the run in progress, so the window and the sidebar agree. */
+/** The last run of updates, kept until it is dismissed: pages can be switched while it goes on. */
 export const upgradeJob = reactive({
   running: false,
-  done: 0,
-  total: 0,
-  current: "",
-  failures: [] as { id: string; name: string; message: string }[],
+  /** Installing newer versions, or only saving copies of them. */
+  kind: "upgrade" as "upgrade" | "save",
+  /** Told to stop; the package at hand may still be finishing. */
+  stopping: false,
+  tasks: [] as Task[],
 });
 
-/**
- * Installs `items` one after another; the backend reports each as it ends. Afterwards both the
- * package list and the program list are read again, since versions have changed.
- */
-export async function upgradePackages(items: UpdateItem[]) {
-  if (!items.length || upgradeJob.running) return;
-  Object.assign(upgradeJob, { running: true, done: 0, total: items.length, current: items[0].name, failures: [] });
-  const unlisten = await listen<UpgradeResult>("upgrade-done", ({ payload }) => {
-    upgradeJob.done++;
-    upgradeJob.current = items[upgradeJob.done]?.name ?? "";
-    if (!payload.ok) {
-      const name = items.find((i) => i.id === payload.id)?.name ?? payload.id;
-      upgradeJob.failures.push({ id: payload.id, name, message: payload.message });
-    }
-  });
+/** vcpkg rebuilds whatever depends on a package too. That is shown first; the ids left are those agreed to. */
+async function agreed(ids: string[]): Promise<string[]> {
+  const vcpkg = ids.filter((id) => id.startsWith("VCPKG:"));
+  if (!vcpkg.length) return ids;
+  const rest = ids.filter((id) => !vcpkg.includes(id));
+  const plan = await api.vcpkgPlan(vcpkg).catch((e) => notify(localMessage(String(e))).then(() => null));
+  if (!plan) return rest;
+  const shown = plan.length > 20 ? [...plan.slice(0, 20), `… +${plan.length - 20}`] : plan;
+  return (await confirmBox(t("upd.vcpkgPlan", plan.length, shown.join("\n")))) ? ids : rest;
+}
+
+async function runUpgrades(tasks: Task[], retry: boolean) {
+  Object.assign(upgradeJob, { running: true, stopping: false });
+  let unlisten = () => {};
   try {
-    await api.upgradeRun(items);
+    unlisten = await listen<UpgradeEvent>("upgrade-event", ({ payload }) => applyEvent(upgradeJob.tasks, payload, Date.now()));
+    const ids = tasks.map((x) => x.id);
+    await (upgradeJob.kind === "save" ? api.packageSave(ids, prefs.downloadFolder) : api.upgradeRun(ids, retry));
+  } catch (e) {
+    // It never started, or ended without a word about these.
+    for (const x of upgradeJob.tasks) if (!finished(x)) Object.assign(x, { state: "not_run", message: String(e) });
   } finally {
     unlisten();
-    upgradeJob.running = false;
-    await Promise.all([refreshUpdates().catch(console.error), refresh().catch(console.error)]);
+    Object.assign(upgradeJob, { running: false, stopping: false });
+    // Versions have changed: both lists are read again.
+    if (upgradeJob.kind === "upgrade") {
+      // A check begun before the updates knows nothing of them, so it does not count as this one.
+      await updateRun?.catch(() => {});
+      await Promise.all([refreshUpdates().catch(console.error), refresh().catch(console.error)]);
+    }
   }
+}
+
+/** Installs `items` one after another. */
+export async function upgradePackages(items: UpdateItem[]) {
+  if (!items.length || upgradeJob.running) return;
+  const ids = await agreed(items.map((u) => u.id));
+  if (!ids.length || upgradeJob.running) return;
+  Object.assign(upgradeJob, { kind: "upgrade", tasks: items.filter((u) => ids.includes(u.id)).map(newTask) });
+  await runUpgrades(upgradeJob.tasks, false);
+}
+
+/** Saves copies of the newer versions, after asking: installing them later downloads them once more. */
+export async function savePackages(items: UpdateItem[]) {
+  const able = items.filter(canSave);
+  if (!able.length || upgradeJob.running) return;
+  const { folder } = await api.downloadsOverview(prefs.downloadFolder);
+  if (!(await confirmBox(t("dl.saveAsk", able.length, folder))) || upgradeJob.running) return;
+  Object.assign(upgradeJob, { kind: "save", tasks: able.map(newTask) });
+  await runUpgrades(upgradeJob.tasks, false);
+}
+
+/** Tries again what did not get done; the backend first checks what still needs it. */
+export async function retryUpgrades() {
+  if (upgradeJob.running) return;
+  const again = upgradeJob.tasks.filter(retryable).map((x) => x.id);
+  const ids = upgradeJob.kind === "save" ? again : await agreed(again);
+  const tasks = upgradeJob.tasks.filter((x) => ids.includes(x.id));
+  if (!tasks.length || upgradeJob.running) return;
+  tasks.forEach(reset);
+  await runUpgrades(tasks, true);
 }
 let updateRun: Promise<void> | null = null;
 
