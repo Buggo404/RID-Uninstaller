@@ -7,8 +7,9 @@ const answered = new Map<string, Answer>();
 
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
-import { type Question, api } from "./api";
+import { type Question, aiReason, api } from "./api";
 import { lang, t } from "./i18n";
+import { prefs } from "./prefs";
 
 const props = defineProps<{ title: string; icon?: string; question: Question }>();
 const emit = defineEmits<{ close: [] }>();
@@ -19,7 +20,8 @@ const error = ref("");
 const busy = ref(false);
 
 async function load(fresh: boolean) {
-  const key = `${lang.value}|${JSON.stringify(props.question)}`;
+  // Another model may say something else.
+  const key = JSON.stringify([lang.value, prefs.ai, props.question]);
   const known = !fresh && answered.get(key);
   if (known) return void (answer.value = known);
   busy.value = true;
@@ -28,8 +30,7 @@ async function load(fresh: boolean) {
     answer.value = await api.aiAsk(props.question, lang.value);
     answered.set(key, answer.value);
   } catch (e) {
-    const reason = String(e);
-    error.value = reason === "ai-unavailable" ? t("ai.unavailable") : reason === "ai-busy" ? t("ai.busy") : t("ai.failed", reason);
+    error.value = aiReason(String(e));
   }
   busy.value = false;
 }
@@ -51,7 +52,7 @@ onMounted(() => {
       <p class="note" role="status">{{ t("ai.thinking") }}</p>
       <div class="progress" role="progressbar"><i></i></div>
     </template>
-    <p v-else-if="error" class="notice" role="alert">{{ error }}</p>
+    <p v-else-if="error" class="notice ai-error" role="alert">{{ error }}</p>
     <div v-else-if="answer" class="ai-answer">
       <div class="ai-chips">
         <span class="chip" :class="answer.verdict">{{ t(`ai.${answer.verdict}`) }}</span>

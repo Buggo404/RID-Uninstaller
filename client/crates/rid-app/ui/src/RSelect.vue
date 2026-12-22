@@ -1,5 +1,6 @@
 <script setup lang="ts" generic="T extends string">
 import { computed, nextTick, onUnmounted, ref, useId } from "vue";
+import { listPlace } from "./ui";
 
 const props = defineProps<{ options: { value: T; label: string }[]; disabled?: boolean; label?: string }>();
 const model = defineModel<T>({ required: true });
@@ -9,27 +10,10 @@ const trigger = ref<HTMLButtonElement>();
 const list = ref<HTMLUListElement>();
 const id = useId();
 const current = computed(() => props.options.find((o) => o.value === model.value));
-/**
- * The list is placed against the window rather than inside its parent, so a scrolling settings page or a
- * dialog's edge never cuts it off; near the bottom of the window it opens upwards.
- */
 const place = ref<Record<string, string>>({});
 
 function position() {
-  const box = trigger.value?.getBoundingClientRect();
-  if (!box) return;
-  const wanted = Math.min(props.options.length * 28 + 8, 320);
-  const below = innerHeight - box.bottom - 8;
-  const above = box.top - 8;
-  const up = below < wanted && above > below;
-  const room = Math.max(96, up ? above : below);
-  place.value = {
-    position: "fixed",
-    left: `${Math.max(8, Math.min(box.left, innerWidth - 8 - Math.max(box.width, 160)))}px`,
-    minWidth: `${box.width}px`,
-    maxHeight: `${Math.min(wanted, room)}px`,
-    ...(up ? { top: "auto", bottom: `${innerHeight - box.top + 4}px`, transformOrigin: "bottom" } : { top: `${box.bottom + 4}px` }),
-  };
+  if (trigger.value) place.value = listPlace(trigger.value, Math.min(props.options.length * 28 + 8, 320));
 }
 
 /** Anything that moves the trigger moves it away from the list: the list closes. */

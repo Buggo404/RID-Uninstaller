@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
 import { open } from "@tauri-apps/plugin-dialog";
+import AiPrefs from "./AiPrefs.vue";
 import { api, formatSize, localMessage } from "./api";
 import { type MsgKey, t } from "./i18n";
 import PrefRow from "./PrefRow.vue";
@@ -107,62 +108,12 @@ async function cleanDownloads() {
   });
 }
 
-/* The AI provider is edited as a whole and applied once it checks out; the key goes to Credential Manager. */
-const ai = reactive({ enabled: prefs.ai.enabled, baseUrl: prefs.ai.baseUrl, model: prefs.ai.model, key: "" });
-const aiState = reactive({ keySaved: false, error: "", busy: false, done: false });
-const aiDirty = computed(
-  () => ai.enabled !== prefs.ai.enabled || ai.baseUrl.trim() !== prefs.ai.baseUrl || ai.model.trim() !== prefs.ai.model || ai.key.trim() !== "",
-);
-
-function aiRevert() {
-  Object.assign(ai, { enabled: prefs.ai.enabled, baseUrl: prefs.ai.baseUrl, model: prefs.ai.model, key: "" });
-  aiState.error = "";
-}
-
-async function aiApply(): Promise<boolean> {
-  aiState.error = "";
-  aiState.done = false;
-  const baseUrl = ai.baseUrl.trim();
-  const model = ai.model.trim();
-  if (ai.enabled && (await api.aiProblem(baseUrl, model).catch(() => "?"))) {
-    aiState.error = t("prefs.aiInvalid");
-    return false;
-  }
-  aiState.busy = true;
-  try {
-    if (ai.key.trim()) {
-      await api.aiKeySet(ai.key);
-      aiState.keySaved = true;
-      ai.key = "";
-    }
-    prefs.ai = { enabled: ai.enabled, baseUrl, model };
-    await savePrefs();
-    if (saveError.value) throw saveError.value;
-    Object.assign(ai, { baseUrl, model });
-    aiState.done = true;
-    return true;
-  } catch (e) {
-    aiState.error = String(e);
-    return false;
-  } finally {
-    aiState.busy = false;
-  }
-}
-
-async function aiClearKey() {
-  if (!(await confirmBox(t("prefs.aiKeyClearAsk")))) return;
-  try {
-    await api.aiKeyClear();
-    aiState.keySaved = false;
-    ai.key = "";
-  } catch (e) {
-    aiState.error = String(e);
-  }
-}
+/** Stays mounted while other pages are looked at, so that nothing typed there is lost. */
+const aiPrefs = ref<InstanceType<typeof AiPrefs>>();
 
 /** Closing with AI changes not applied asks first; everything else is already saved. */
 async function requestClose() {
-  if (aiDirty.value && !(await confirmBox(t("prefs.unsaved")))) return;
+  if (aiPrefs.value?.dirty && !(await confirmBox(t("prefs.unsaved")))) return;
   dialog.value?.close();
 }
 
@@ -175,7 +126,6 @@ onMounted(() => {
   dialog.value?.showModal();
   void readContextMenu();
   void withDownloads(async () => {});
-  api.aiKeySaved().then((saved) => (aiState.keySaved = saved), console.error);
 });
 onUnmounted(() => returnFocus?.isConnected && returnFocus.focus());
 </script>
@@ -302,42 +252,7 @@ onUnmounted(() => returnFocus?.isConnected && returnFocus.focus());
           </section>
         </template>
 
-        <template v-else-if="section === 'ai'">
-          <p class="note">{{ t("prefs.aiHint") }}</p>
-          <form class="pref-group" @submit.prevent="aiApply">
-            <PrefRow :label="t('prefs.aiEnabled')" :desc="t('prefs.aiEnabledDesc')" for="pref-ai">
-              <input id="pref-ai" v-model="ai.enabled" class="switch" type="checkbox" role="switch" />
-            </PrefRow>
-            <fieldset class="pref-fields" :disabled="!ai.enabled || aiState.busy">
-              <PrefRow :label="bare('prefs.aiAddress')" wide for="pref-ai-url">
-                <input id="pref-ai-url" v-model="ai.baseUrl" class="input" type="url" spellcheck="false" :placeholder="t('prefs.aiAddressHint')" />
-              </PrefRow>
-              <PrefRow :label="bare('prefs.aiModel')" wide for="pref-ai-model">
-                <input id="pref-ai-model" v-model="ai.model" class="input" type="text" spellcheck="false" :placeholder="t('prefs.aiModelHint')" />
-              </PrefRow>
-              <PrefRow :label="bare('prefs.aiKey')" :desc="aiState.keySaved ? t('prefs.aiKeySaved') : undefined" wide for="pref-ai-key">
-                <div class="with-button">
-                  <input
-                    id="pref-ai-key"
-                    v-model="ai.key"
-                    class="input"
-                    type="password"
-                    autocomplete="off"
-                    :placeholder="aiState.keySaved ? '••••••••' : t('prefs.aiKeyHint')"
-                  />
-                  <button v-if="aiState.keySaved" type="button" class="btn" @click="aiClearKey">{{ t("prefs.aiKeyClear") }}</button>
-                </div>
-              </PrefRow>
-            </fieldset>
-            <p v-if="aiState.error" class="pref-error" role="alert">{{ aiState.error }}</p>
-            <div class="pref-actions">
-              <span v-if="aiState.done && !aiDirty" class="pref-ok" role="status">{{ t("prefs.saved") }}</span>
-              <span class="spacer"></span>
-              <button type="button" class="btn" :disabled="!aiDirty || aiState.busy" @click="aiRevert">{{ t("prefs.revert") }}</button>
-              <button type="submit" class="btn primary" :disabled="!aiDirty || aiState.busy">{{ t("prefs.apply") }}</button>
-            </div>
-          </form>
-        </template>
+        <AiPrefs v-show="section === 'ai'" ref="aiPrefs" />
       </div>
 
       <footer class="prefs-foot">
@@ -345,8 +260,17 @@ onUnmounted(() => returnFocus?.isConnected && returnFocus.focus());
           {{ t("prefs.saveFailed", saveError) }}
           <button type="button" class="btn" @click="savePrefs">{{ t("prefs.retry") }}</button>
         </p>
+        <template v-if="section === 'ai' && aiPrefs">
+          <p v-if="aiPrefs.error" class="pref-error" role="alert">{{ aiPrefs.error }}</p>
+          <span v-else-if="aiPrefs.dirty" class="pref-desc">{{ t("ai.unapplied") }}</span>
+          <span v-else-if="aiPrefs.done" class="trial-line" role="status"><i class="dot ok"></i>{{ t("prefs.saved") }}</span>
+        </template>
         <span class="spacer"></span>
-        <button type="button" class="btn primary" autofocus @click="requestClose">{{ t("btn.close") }}</button>
+        <template v-if="section === 'ai' && aiPrefs?.dirty">
+          <button type="button" class="btn" :disabled="aiPrefs.busy" @click="aiPrefs.revert">{{ t("prefs.revert") }}</button>
+          <button type="submit" form="ai-prefs" class="btn primary" :disabled="aiPrefs.busy">{{ t("prefs.apply") }}</button>
+        </template>
+        <button type="button" class="btn" :class="{ primary: !(section === 'ai' && aiPrefs?.dirty) }" autofocus @click="requestClose">{{ t("btn.close") }}</button>
       </footer>
     </div>
   </dialog>

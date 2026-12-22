@@ -891,13 +891,6 @@ input:is([type="checkbox"], [type="radio"]):disabled {
   color: var(--danger);
 }
 
-.pref-fields {
-  display: contents;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
 .pref-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -908,8 +901,7 @@ input:is([type="checkbox"], [type="radio"]):disabled {
   border-bottom: 1px solid var(--border);
 }
 
-.pref-group > .pref-row:last-of-type,
-.pref-fields > .pref-row:last-child {
+.pref-group > .pref-row:last-of-type {
   border-bottom: 0;
 }
 
@@ -991,13 +983,6 @@ fieldset:disabled .pref-label {
   color: var(--muted);
 }
 
-.pref-actions {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  margin-top: 12px;
-}
-
 .prefs-foot {
   display: flex;
   gap: 12px;
@@ -1011,40 +996,282 @@ fieldset:disabled .pref-label {
   flex: 1;
 }
 
-/* A switch: a checkbox drawn as a track with a knob. */
+.prefs-foot .pref-error ~ .spacer {
+  display: none;
+}
+
+/* A switch: a checkbox drawn as a track with a knob. The knob is painted into a layer as large as the track
+   instead of being a box of its own: at 125 or 150 % a box snaps to whole pixels and ends up off centre. */
 input.switch[type="checkbox"] {
+  --track: rgb(0 0 0 / 20%);
+  --knob: #fff;
   position: relative;
   flex: none;
-  width: 34px;
+  overflow: hidden;
+  width: 36px;
   height: 20px;
   margin: 0;
+  border: 0;
   border-radius: 10px;
-  background: var(--accent-soft);
-  border-color: transparent;
-  transition: background-color 0.16s var(--ease);
+  background: var(--track);
+  transition: background-color 0.18s var(--ease);
+}
+
+:root[data-theme="dark"] input.switch[type="checkbox"] {
+  --track: rgb(255 255 255 / 18%);
+  --knob: #c8cad0;
+}
+
+input.switch[type="checkbox"]:hover:not(:disabled, :checked) {
+  --track: rgb(0 0 0 / 28%);
+}
+
+:root[data-theme="dark"] input.switch[type="checkbox"]:hover:not(:disabled, :checked) {
+  --track: rgb(255 255 255 / 25%);
 }
 
 input.switch[type="checkbox"]::before {
   content: "";
   position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: var(--surface);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 25%);
+  inset: 0;
+  width: auto;
+  height: auto;
+  background: radial-gradient(circle at 10px 50%, var(--knob) 7px, transparent 7.75px);
   clip-path: none;
   transform: none;
-  transition: translate 0.2s var(--spring);
+  transition: translate 0.24s var(--spring);
 }
 
-input.switch[type="checkbox"]:checked {
+:root input.switch[type="checkbox"]:checked {
+  --knob: var(--on-accent);
   background: var(--accent);
 }
 
 input.switch[type="checkbox"]:checked::before {
-  translate: 14px 0;
+  transform: none;
+  translate: 16px 0;
+}
+
+:root input.switch[type="checkbox"] {
+  box-shadow: none;
+}
+
+/* Preferences, AI: connection, model, and what is rarely needed folded away. */
+
+.ai-prefs {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 0;
+}
+
+.field-note {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.field-note.warn {
+  color: var(--warn);
+}
+
+.field-note.bad,
+.trial-line.bad {
+  color: var(--danger);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.key-box,
+.model-picker {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.key-box .input,
+.model-picker .input {
+  width: 100%;
+  padding-right: 34px;
+}
+
+/* The field has a button of its own for this. */
+.key-box .input::-ms-reveal {
+  display: none;
+}
+
+.picker-arrow {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  display: grid;
+  place-content: center;
+  width: 30px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+}
+
+.picker-arrow svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.3s var(--spring);
+}
+
+.key-box .picker-arrow svg {
+  width: 16px;
+  height: 16px;
+}
+
+.picker-arrow:hover svg {
+  stroke: var(--text);
+}
+
+.input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.model-picker .select-list {
+  max-width: min(520px, calc(100vw - 24px));
+}
+
+.model-picker .select-list li {
+  gap: 16px;
+  height: 30px;
+}
+
+.model-id {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model-context,
+.model-picker .select-list li.model-none {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.ai-trial {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  margin-top: 4px;
+  padding: 8px 8px 8px 12px;
+  border-radius: 8px;
+  background: var(--hover);
+}
+
+.trial-line {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.trial-line > span {
+  min-width: 0;
+}
+
+.dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--danger);
+}
+
+.dot.ok {
+  background: var(--ok);
+}
+
+.dot.warn {
+  background: var(--warn);
+}
+
+.dot.wait {
+  background: var(--faint);
+}
+
+.pref-more {
+  border-top: 1px solid var(--border);
+}
+
+.pref-more > summary {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  height: 40px;
+  margin-top: 4px;
+  border-radius: 6px;
+  list-style: none;
+  font-weight: 600;
+}
+
+.pref-more > summary svg {
+  width: 16px;
+  height: 16px;
+  margin-left: -3px;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 0.24s var(--ease);
+}
+
+.pref-more[open] > summary svg {
+  transform: rotate(90deg);
+}
+
+.pref-more > summary .chip {
+  font-weight: 400;
+}
+
+.pref-more::details-content {
+  height: 0;
+  overflow: hidden;
+  transition:
+    height 0.24s var(--ease),
+    content-visibility 0.24s allow-discrete;
+}
+
+.pref-more[open]::details-content {
+  height: auto;
+}
+
+.pref-control > .short {
+  width: 140px;
+}
+
+.more-foot {
+  padding: 4px 0 8px;
+}
+
+.ai-error {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 /* The panel is the window's width less a margin, so the window's width decides. */

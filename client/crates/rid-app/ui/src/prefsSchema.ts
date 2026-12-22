@@ -41,8 +41,30 @@ export const defaults = {
    * The model provider of the user's own; switched on and complete, it takes the AI questions away from
    * the project's server. The key is not here: it is kept in Windows Credential Manager.
    */
-  ai: { enabled: false, baseUrl: "", model: "" },
+  ai: {
+    enabled: false,
+    baseUrl: "",
+    model: "",
+    /* 0, -1 and "" leave it to the provider: nothing is sent. */
+    /** Question and answer together; what is known about the program is shortened to fit. */
+    contextTokens: 0,
+    maxTokens: 0,
+    temperature: -1,
+    reasoning: "" as "" | "none" | "low" | "medium" | "high",
+    /** Ask the provider to hold the model to JSON. */
+    jsonMode: false,
+    timeoutSeconds: 100,
+    systemProxy: true,
+  },
 };
+
+/** What the numbers may be when they are set. */
+export const aiLimits = {
+  contextTokens: [2048, 10_000_000],
+  maxTokens: [64, 1_000_000],
+  temperature: [0, 2],
+  timeoutSeconds: [10, 900],
+} as const;
 
 export type Prefs = typeof defaults;
 
@@ -89,5 +111,11 @@ export function migrate(saved: Record<string, unknown> | null): Prefs {
   if (ai && typeof ai === "object" && typeof ai.enabled !== "boolean") {
     out.ai.enabled = Boolean(String(ai.baseUrl ?? "").trim() || String(ai.model ?? "").trim());
   }
+  for (const key of Object.keys(aiLimits) as (keyof typeof aiLimits)[]) {
+    const [least, most] = aiLimits[key];
+    const whole = key === "temperature" || Number.isInteger(out.ai[key]);
+    if (!whole || !(out.ai[key] >= least && out.ai[key] <= most)) out.ai[key] = defaults.ai[key];
+  }
+  if (!["", "none", "low", "medium", "high"].includes(out.ai.reasoning)) out.ai.reasoning = "";
   return out;
 }
