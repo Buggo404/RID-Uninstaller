@@ -183,22 +183,28 @@ fn user_payload_base() -> io::Result<PathBuf> {
     Ok(base)
 }
 
-/// The folder a store's files must be inside: anything a manifest names elsewhere is refused.
-fn payload_allowed(store: Store, stored: &Path) -> bool {
+/// Whether `stored` is the folder batch `id` keeps its files in, or lies inside it. Anything else a manifest
+/// names is refused, another batch's folder included.
+fn payload_allowed(store: Store, id: &str, stored: &Path) -> bool {
     let Some(p) = norm(stored) else { return false };
+    let batch = stored_name(id).to_lowercase();
     let base = match store {
         Store::User => user_payload_base().ok().and_then(|b| norm(&b)),
         Store::Machine | Store::Legacy => {
             #[cfg(test)]
             if let Some(base) = paths::TEST_STORE.with(|b| b.borrow().clone()) {
-                return norm(&base.join("payload")).is_some_and(|b| within(&p, &b) && p != b);
+                return norm(&base.join("payload").join(&batch)).is_some_and(|b| within(&p, &b));
             }
-            // `X:\RidQuarantine\<batch>\...` on any drive.
-            let parts: Vec<&str> = p.split('\\').collect();
-            return parts.len() > 3 && parts[1] == QUARANTINE.to_lowercase();
+            return machine_payload(&p, &batch);
         }
     };
-    base.is_some_and(|b| within(&p, &b) && p != b)
+    base.is_some_and(|b| within(&p, &format!(r"{b}\{batch}")))
+}
+
+/// `X:\RidQuarantine\<batch>` on any drive, or something inside it. `p` is in `norm` form.
+fn machine_payload(p: &str, batch: &str) -> bool {
+    let parts: Vec<&str> = p.split('\\').collect();
+    parts.len() >= 3 && parts[1] == QUARANTINE.to_lowercase() && parts[2] == batch
 }
 
 fn reg_type(id: u32) -> winreg::enums::RegType {
@@ -578,7 +584,7 @@ fn list_store(store: Store) -> Vec<BatchInfo> {
                 return None;
             }
             let (_, m) = read_manifest(&id).ok()?;
-            let size_kb = payload_dirs(&m).iter().filter(|d| payload_allowed(store, d)).map(|d| paths::dir_size_kb(d)).sum();
+            let size_kb = payload_dirs(&m).iter().filter(|d| payload_allowed(store, &id, d)).map(|d| paths::dir_size_kb(d)).sum();
             Some(BatchInfo { id, label: m.label, created: m.created, items: m.items.len(), size_kb, store })
         })
         .collect()
@@ -610,7 +616,7 @@ pub fn restore(id: &str) -> io::Result<Vec<String>> {
     for item in &manifest.items {
         let result = match item {
             Stored::Path { original, stored } => {
-                if !payload_allowed(store, Path::new(stored)) {
+                if !payload_allowed(store, id, Path::new(stored)) {
                     Err(io::Error::other("the record names a file outside the quarantine"))
                 } else if store == Store::User && scope_of(&Target::File { path: original.clone() }, &roots) != Scope::User {
                     Err(io::Error::other("the record names a place outside your profile"))
@@ -694,7 +700,7 @@ fn delete_what_can_go(path: &Path, left: &mut Vec<PathBuf>) {
 pub fn purge(id: &str) -> io::Result<Vec<String>> {
     let (store, manifest) = read_manifest(id)?;
     let mut left = Vec::new();
-    let payloads: Vec<PathBuf> = payload_dirs(&manifest).into_iter().filter(|d| payload_allowed(store, d)).collect();
+    let payloads: Vec<PathBuf> = payload_dirs(&manifest).into_iter().filter(|d| payload_allowed(store, id, d)).collect();
     for payload in &payloads {
         delete_what_can_go(payload, &mut left);
         // The per-volume quarantine folder itself goes once its last batch is gone.

@@ -48,6 +48,9 @@ pub struct Recording {
     /// Events Windows could not deliver. Non-zero means the recording is incomplete and
     /// should not be trusted for removal.
     pub dropped: u32,
+    /// Registry keys written to another person's settings: the administrator's who approved the setup, when
+    /// the user is not one. Not theirs to remove, so only counted.
+    pub other_account: u32,
 }
 
 /// Runs `command` (a full command line) and records what it and its descendants change,
@@ -119,6 +122,7 @@ pub fn record(command: &str, follow_msiexec: bool, cancel: &AtomicBool, mut on_e
     for event in events.try_iter() {
         take(event, &mut setup, &mut recording);
     }
+    recording.other_account = shared.elsewhere();
     Ok(recording)
 }
 

@@ -247,3 +247,32 @@ fn store_ids() {
         assert_eq!(Store::of(bad), None, "{bad}");
     }
 }
+
+/// The batch's own folder counts, not only what is in it: `purge` deletes by that folder.
+#[test]
+fn a_batch_reaches_its_own_quarantine_folder_and_no_other() {
+    let own = |p: &str| machine_payload(p, "1797902411-1696");
+    assert!(own(r"c:\ridquarantine\1797902411-1696"));
+    assert!(own(r"d:\ridquarantine\1797902411-1696\0\thing"));
+    for other in [r"c:\ridquarantine", r"c:\ridquarantine\1-1", r"c:\windows\1797902411-1696", r"c:\x\ridquarantine\1797902411-1696"] {
+        assert!(!own(other), "{other}");
+    }
+}
+
+#[test]
+fn a_record_cannot_purge_another_batch() {
+    let s = sandbox("purgeother");
+    let roots = s.roots();
+    let (a, b) = (s.file(r"Apps\A\a.txt"), s.file(r"Apps\B\b.txt"));
+    let first = remove("A", &[dir(a.parent().unwrap())], &roots, &[], &[]).unwrap().batch.unwrap();
+    // Ids are made of the time and the process; this one needs to be another.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let second = remove("B", &[dir(b.parent().unwrap())], &roots, &[], &[]).unwrap().batch.unwrap();
+    assert_ne!(first, second);
+    let file = |id: &str| batches_dir(Store::Machine).unwrap().join(id).join("manifest.json");
+    fs::copy(file(&second), file(&first)).unwrap();
+
+    purge(&first).unwrap();
+    assert_eq!(restore(&second).unwrap(), Vec::<String>::new());
+    assert!(b.exists());
+}

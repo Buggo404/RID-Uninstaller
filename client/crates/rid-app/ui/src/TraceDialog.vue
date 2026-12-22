@@ -148,6 +148,7 @@ onMounted(() => {
     <template v-else-if="result">
       <p role="status">{{ t("tr.finished", result.items.length) }}</p>
       <div v-if="result.dropped" class="notice" role="alert">{{ t("tr.dropped", result.dropped) }}</div>
+      <div v-if="result.other_account" class="notice" role="status">{{ t("tr.otherAccount", result.other_account) }}</div>
       <p v-if="!result.items.length">{{ t("tr.nothing") }}</p>
       <template v-else-if="!appendTo">
         <p v-if="result.new_apps.length === 1">{{ t("tr.oneEntry", result.new_apps[0].name) }}</p>

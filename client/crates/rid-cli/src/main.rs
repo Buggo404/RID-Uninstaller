@@ -495,6 +495,9 @@ fn trace(command: &str, follow_msiexec: bool) -> Result<(), Failure> {
     })
     .map_err(|e| e.to_string())?;
     eprintln!("{} events, {} dropped", recording.events.len(), recording.dropped);
+    if recording.other_account > 0 {
+        eprintln!("{} registry keys were written to another account's settings and are not listed", recording.other_account);
+    }
     Ok(())
 }
 

@@ -76,6 +76,20 @@ impl Names {
     }
 }
 
+impl Names {
+    /// Whether a registry path is in the hive of a person other than the user this process works for. Happens
+    /// when a standard user has an administrator approve the setup, which then runs as that administrator.
+    /// The system's own accounts (`S-1-5-18` and the like) do not count: installers use them all the time.
+    pub fn is_other_person(&self, kernel_path: &str) -> bool {
+        let mut parts = kernel_path.trim_start_matches('\\').split('\\');
+        let in_users = parts.next().is_some_and(|p| p.eq_ignore_ascii_case("REGISTRY")) && parts.next().is_some_and(|p| p.eq_ignore_ascii_case("USER"));
+        let hive = parts.next().unwrap_or_default().to_uppercase();
+        let sid = hive.strip_suffix("_CLASSES").unwrap_or(&hive);
+        // Local and domain accounts, and Microsoft Entra ID ones.
+        in_users && (sid.starts_with("S-1-5-21-") || sid.starts_with("S-1-12-1-")) && !self.sid.is_empty() && !sid.eq_ignore_ascii_case(&self.sid)
+    }
+}
+
 impl Default for Names {
     fn default() -> Self {
         Names::new()
@@ -121,6 +135,16 @@ mod tests {
         assert_eq!(n.key(r"\REGISTRY\USER\.DEFAULT\Software\X"), None);
         assert_eq!(n.key(r"\REGISTRY\A\{guid}\Root"), None);
         assert_eq!(n.key(r"\Device\x"), None);
+    }
+
+    #[test]
+    fn another_persons_hive_is_told_from_the_systems() {
+        let n = names();
+        assert!(n.is_other_person(r"\REGISTRY\USER\S-1-5-21-1-2-3-1002\Software\X"));
+        assert!(n.is_other_person(r"\REGISTRY\USER\S-1-5-21-1-2-3-1002_Classes\X"));
+        for own in [r"\REGISTRY\USER\S-1-5-21-1-2-3-1001\Software\X", r"\REGISTRY\USER\S-1-5-18\Software\X", r"\REGISTRY\USER\.DEFAULT\X", r"\REGISTRY\MACHINE\SOFTWARE\X"] {
+            assert!(!n.is_other_person(own), "{own}");
+        }
     }
 
     #[test]

@@ -93,6 +93,7 @@ enum FromWorker {
 pub struct TraceDone {
     pub items: Vec<Target>,
     pub dropped: u32,
+    pub other_account: u32,
 }
 
 fn err(e: impl ToString) -> String {
@@ -181,7 +182,7 @@ impl Executor {
                 let recording = trace::record(&command, true, cancel, |event| emit(serde_json::to_value(event).unwrap_or(Value::Null)))
                     .map_err(err)?;
                 self.pending_trace = traced::reduce(&recording.events);
-                to_value(TraceDone { items: self.pending_trace.clone(), dropped: recording.dropped })
+                to_value(TraceDone { items: self.pending_trace.clone(), dropped: recording.dropped, other_account: recording.other_account })
             }
             Job::TraceSave { app_id, custom_name, dependents, append } => {
                 let items = std::mem::take(&mut self.pending_trace);

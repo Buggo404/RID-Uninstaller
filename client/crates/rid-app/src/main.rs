@@ -121,6 +121,8 @@ struct TraceResult {
     items: Vec<Target>,
     /// Events Windows could not deliver. Non-zero means the recording is incomplete.
     dropped: u32,
+    /// Registry keys written to the settings of the administrator who approved the setup; not recorded.
+    other_account: u32,
     /// Programs that appeared in the installed list during the recording.
     new_apps: Vec<App>,
 }
@@ -142,7 +144,7 @@ fn trace_run(app: tauri::AppHandle, state: State, path: String, arguments: Strin
         let _ = app.emit("trace-event", event);
     })?;
     let new_apps = inventory::list().apps.into_iter().filter(|a| !before.contains(&a.id)).collect();
-    Ok(TraceResult { items: done.items, dropped: done.dropped, new_apps })
+    Ok(TraceResult { items: done.items, dropped: done.dropped, other_account: done.other_account, new_apps })
 }
 
 /// Keeps the last recording: for `app_id`, or as a list entry of its own named `custom_name`.

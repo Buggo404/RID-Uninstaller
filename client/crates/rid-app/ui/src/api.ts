@@ -160,6 +160,8 @@ export type LaunchRequest =
 export interface TraceResult {
   items: Target[];
   dropped: number;
+  /** Registry keys written to the settings of the administrator who approved the setup; not recorded. */
+  other_account: number;
   new_apps: App[];
 }
 

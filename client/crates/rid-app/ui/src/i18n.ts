@@ -464,6 +464,7 @@ const en = {
   "hist.inUse": "These files are in use and will be deleted when Windows restarts:",
   "err.declined": "Administrator rights were not granted, so this was not done.",
   "err.needsAdmin": "needs administrator rights",
+  "tr.otherAccount": "Setup ran under the administrator account you approved it with and wrote %s registry keys to that account's settings. They belong to another user, so they were not recorded and will not be removed.",
 };
 
 const zh: Record<keyof typeof en, string> = {
@@ -929,6 +930,7 @@ const zh: Record<keyof typeof en, string> = {
   "hist.inUse": "以下文件正在使用中，将在重启 Windows 后删除：",
   "err.declined": "未获得管理员权限，此操作未执行。",
   "err.needsAdmin": "需要管理员权限",
+  "tr.otherAccount": "安装程序以你批准时所用的管理员账户运行，并在该账户的设置中写入了 %s 个注册表项。这些内容属于其他用户，因此没有记录，也不会被移除。",
 };
 
 const pt: Record<keyof typeof en, string> = {
@@ -1394,6 +1396,7 @@ const pt: Record<keyof typeof en, string> = {
   "hist.inUse": "Estes arquivos estão em uso e serão excluídos quando o Windows reiniciar:",
   "err.declined": "Os direitos de administrador não foram concedidos; nada foi feito.",
   "err.needsAdmin": "requer direitos de administrador",
+  "tr.otherAccount": "A instalação foi executada com a conta de administrador usada na aprovação e gravou %s chaves de registro nas configurações dessa conta. Elas pertencem a outro usuário; por isso não foram registradas e não serão removidas.",
 };
 
 const es: Record<keyof typeof en, string> = {
@@ -1859,6 +1862,7 @@ const es: Record<keyof typeof en, string> = {
   "hist.inUse": "Estos archivos están en uso y se eliminarán cuando Windows se reinicie:",
   "err.declined": "No se concedieron derechos de administrador; no se hizo nada.",
   "err.needsAdmin": "requiere derechos de administrador",
+  "tr.otherAccount": "La instalación se ejecutó con la cuenta de administrador usada para aprobarla y escribió %s claves del registro en la configuración de esa cuenta. Pertenecen a otro usuario, así que no se registraron ni se eliminarán.",
 };
 
 const ru: Record<keyof typeof en, string> = {
@@ -2324,6 +2328,7 @@ const ru: Record<keyof typeof en, string> = {
   "hist.inUse": "Эти файлы используются и будут удалены после перезапуска Windows:",
   "err.declined": "Права администратора не предоставлены, действие не выполнено.",
   "err.needsAdmin": "требуются права администратора",
+  "tr.otherAccount": "Установка выполнялась от имени учётной записи администратора, которой вы её разрешили, и записала разделы реестра (%s) в настройки этой учётной записи. Они принадлежат другому пользователю, поэтому не записаны и не будут удалены.",
 };
 
 export type MsgKey = keyof typeof en;
