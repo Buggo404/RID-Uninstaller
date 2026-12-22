@@ -370,6 +370,14 @@ const knownMessages: [string, MsgKey][] = [
   ["the portable archive does not have the expected contents", "err.updMismatch"],
   ["the program's folder cannot be written to", "err.updFolder"],
   ["the installer was not started", "err.updInstaller"],
+  ["could not be terminated", "err.kill"],
+  ["something already exists at the original location", "err.restoreExists"],
+  ["the record names a file outside the quarantine", "err.restoreRecord"],
+  ["the record names a place outside your profile", "err.restoreRecord"],
+  ["the record names a key outside your registry", "err.restoreRecord"],
+  ["the saved registry data names keys outside its store", "err.restoreRecord"],
+  ["invalid file name in the record", "err.restoreRecord"],
+  ["saved by an earlier version in a folder others could change; restore this item by hand if you trust it", "err.restoreLegacy"],
 ];
 
 /** The administrator prompt was answered with no: asking again for the next item would only repeat it. */
@@ -378,6 +386,12 @@ export const isDeclined = (message: string) => message === knownMessages[0][0];
 export function localMessage(message: string): string {
   const known = knownMessages.find(([text]) => message === text);
   return known ? t(known[1]) : message;
+}
+
+/** "<item>: <reason>", with the reason in the user's language if it is a known one. */
+export function localProblem(problem: string): string {
+  const known = knownMessages.find(([text]) => problem.endsWith(`: ${text}`));
+  return known ? problem.slice(0, -known[0].length) + t(known[1]) : problem;
 }
 
 export interface BatchInfo {

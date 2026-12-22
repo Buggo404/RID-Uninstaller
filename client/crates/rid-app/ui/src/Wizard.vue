@@ -2,7 +2,7 @@
 import { save } from "@tauri-apps/plugin-dialog";
 import { computed, onMounted, ref } from "vue";
 import { report as showError } from "./actions";
-import { type App, type Leftover, type Proc, type Report, api, appIcon, formatSize, isDeclined, localMessage, targetText } from "./api";
+import { type App, type Leftover, type Proc, type Report, api, appIcon, formatSize, isDeclined, localMessage, localProblem, targetText } from "./api";
 import { t } from "./i18n";
 import { prefs } from "./prefs";
 import { type Run, exitText, newRun, runInOrder } from "./runs";
@@ -169,7 +169,7 @@ const kill = () =>
   guarded(async () => {
     const ids = step.value === "results" ? unfinished.value.map((r) => r.id) : scanIds.value;
     const problems = await api.killProcesses(ids, procs.value.map((p) => p.pid));
-    if (problems.length) showError(problems.join("\n"));
+    if (problems.length) showError(problems.map(localProblem).join("\n"));
     procs.value = await api.processes(ids);
   });
 

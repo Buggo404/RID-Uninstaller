@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { nextTick, onMounted, ref } from "vue";
 import { report } from "./actions";
-import { type App, type InstallerInfo, type TraceEvent, type TraceResult, api, targetText } from "./api";
+import { type App, type InstallerInfo, type TraceEvent, type TraceResult, api, localMessage, targetText } from "./api";
 import { type MsgKey, t } from "./i18n";
 
 const props = defineProps<{ appendTo?: App; initialPath?: string }>();
@@ -92,7 +92,7 @@ const revert = () =>
   guarded(async () => {
     const r = await api.traceRevert();
     const failed = r.log.filter((l) => !l.ok);
-    if (failed.length) report(failed.map((f) => `${targetText(f.target)}: ${f.message}`).join("\n"));
+    if (failed.length) report(failed.map((f) => `${targetText(f.target)}: ${localMessage(f.message)}`).join("\n"));
     close();
   });
 

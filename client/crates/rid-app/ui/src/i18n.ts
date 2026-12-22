@@ -585,6 +585,10 @@ const en = {
   "err.updMismatch": "The downloaded file is not the one that was published, so it was not installed.",
   "err.updFolder": "RID cannot write to its own folder. Move the portable edition to a folder of yours, or update it by hand.",
   "err.updInstaller": "The installer was not started; administrator rights may not have been granted. RID was not changed.",
+  "err.restoreExists": "something is already at the original location",
+  "err.restoreRecord": "the quarantine record has been changed and is not trusted",
+  "err.restoreLegacy": "saved by an earlier portable version, where other programs could change it. If you trust it, import the .reg file in RID's data\\quarantine folder yourself",
+  "err.kill": "Windows did not let RID end this process",
 };
 
 const zh: Record<keyof typeof en, string> = {
@@ -1171,6 +1175,10 @@ const zh: Record<keyof typeof en, string> = {
   "err.updMismatch": "下载的文件与发布的文件不符，没有安装。",
   "err.updFolder": "RID 无法写入自己所在的文件夹。请把便携版移到有写入权限的文件夹，或手动更新。",
   "err.updInstaller": "安装程序没有启动，可能是没有授予管理员权限。RID 没有改动。",
+  "err.restoreExists": "原位置已有同名的文件或文件夹",
+  "err.restoreRecord": "隔离记录被改动过，不可信",
+  "err.restoreLegacy": "由旧版便携版保存，其他程序可能改动过。如果你信任它，请自行导入 RID 的 data\\quarantine 文件夹里的 .reg 文件",
+  "err.kill": "Windows 不允许结束这个进程",
 };
 
 const pt: Record<keyof typeof en, string> = {
@@ -1757,6 +1765,10 @@ const pt: Record<keyof typeof en, string> = {
   "err.updMismatch": "O arquivo baixado não é o publicado, por isso não foi instalado.",
   "err.updFolder": "O RID não pode gravar na própria pasta. Mova a edição portátil para uma pasta sua ou atualize manualmente.",
   "err.updInstaller": "O instalador não foi iniciado; talvez os direitos de administrador não tenham sido concedidos. O RID não foi alterado.",
+  "err.restoreExists": "já existe algo no local original",
+  "err.restoreRecord": "o registro da quarentena foi alterado e não é confiável",
+  "err.restoreLegacy": "salvo por uma versão portátil anterior, onde outros programas podiam alterá-lo. Se você confia nele, importe o arquivo .reg da pasta data\\quarantine do RID",
+  "err.kill": "o Windows não permitiu encerrar este processo",
 };
 
 const es: Record<keyof typeof en, string> = {
@@ -2343,6 +2355,10 @@ const es: Record<keyof typeof en, string> = {
   "err.updMismatch": "El archivo descargado no es el publicado, por lo que no se instaló.",
   "err.updFolder": "RID no puede escribir en su propia carpeta. Mueva la edición portátil a una carpeta suya o actualícela a mano.",
   "err.updInstaller": "El instalador no se inició; quizá no se concedieron permisos de administrador. RID no cambió.",
+  "err.restoreExists": "ya existe algo en la ubicación original",
+  "err.restoreRecord": "el registro de la cuarentena se ha modificado y no es de confianza",
+  "err.restoreLegacy": "guardado por una versión portátil anterior, donde otros programas podían modificarlo. Si confías en él, importa tú mismo el archivo .reg de la carpeta data\\quarantine de RID",
+  "err.kill": "Windows no permitió finalizar este proceso",
 };
 
 const ru: Record<keyof typeof en, string> = {
@@ -2929,6 +2945,10 @@ const ru: Record<keyof typeof en, string> = {
   "err.updMismatch": "Загруженный файл не совпадает с опубликованным и не был установлен.",
   "err.updFolder": "RID не может записывать в свою папку. Переместите переносимую версию в свою папку или обновите вручную.",
   "err.updInstaller": "Установщик не запущен: возможно, права администратора не предоставлены. RID не изменён.",
+  "err.restoreExists": "на исходном месте уже что-то есть",
+  "err.restoreRecord": "запись карантина изменена, доверять ей нельзя",
+  "err.restoreLegacy": "сохранено прежней портативной версией там, где это могли изменить другие программы. Если вы ему доверяете, импортируйте файл .reg из папки data\\quarantine программы RID сами",
+  "err.kill": "Windows не разрешила завершить этот процесс",
 };
 
 export type MsgKey = keyof typeof en;

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
 import { report } from "./actions";
-import { type BatchInfo, api, formatSize } from "./api";
+import { type BatchInfo, api, formatSize, localProblem } from "./api";
 import { lang, locales, t } from "./i18n";
 import { confirmBox, notify } from "./ui";
 
@@ -30,7 +30,7 @@ async function act(work: () => Promise<void>) {
 const restore = (b: BatchInfo) =>
   act(async () => {
     const problems = await api.quarantineRestore(b.id);
-    const text = problems.length ? `${t("hist.partly")}\n\n${problems.join("\n")}` : t("hist.restored");
+    const text = problems.length ? `${t("hist.partly")}\n\n${problems.map(localProblem).join("\n")}` : t("hist.restored");
     await notify(text);
   });
 
