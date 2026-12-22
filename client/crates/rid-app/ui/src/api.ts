@@ -1,4 +1,5 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { type MsgKey, t } from "./i18n";
 
 export type Category = "apps" | "system" | "hidden" | "store" | "packages";
 
@@ -63,6 +64,15 @@ export interface UpdateItem {
   available: string;
 }
 
+/** The sources that can fetch a newer version without installing it (see `downloads.rs`). */
+export const canSave = (u: UpdateItem) => u.source === "winget" || u.source === "pip";
+
+export interface Cleaned {
+  files: number;
+  size_kb: number;
+  kept: [path: string, why: "in_use" | "changed" | "failed"][];
+}
+
 export interface UpdatesReport {
   updates: UpdateItem[];
   warnings: string[];
@@ -70,15 +80,25 @@ export interface UpdatesReport {
   badges: [string, UpdateItem][];
 }
 
-export interface UpgradeResult {
-  id: string;
-  ok: boolean;
-  message: string;
+/** A newer version of RID itself. */
+export interface Release {
+  version: string;
+  notes: string;
+  portable: boolean;
+  /** Nothing this edition could replace itself with: the user downloads it. */
+  manual: boolean;
+  /** Tried before without success, so it is not installed unasked. */
+  failed: boolean;
 }
+
+/** What changes the system now; the backend allows one at a time. */
+export type Activity = "uninstall" | "trace" | "upgrade" | "remove" | "self_update";
 
 export const api = {
   listApps: () => invoke<Inventory>("list_apps"),
   msiLocations: () => invoke<[id: string, folder: string][]>("msi_locations"),
+  /** Which installed program each file, shortcut or folder belongs to; nothing is run or changed. */
+  identify: (paths: string[]) => invoke<Identified[]>("identify", { paths }),
   /** Results arrive as `dir-size` events; the promise settles when the whole pass is done. */
   dirSizes: (pass: number, items: [id: string, folder: string][]) => invoke<void>("dir_sizes", { pass, items }),
   openFolder: (path: string) => invoke<void>("open_folder", { path }),
@@ -86,13 +106,22 @@ export const api = {
   appVersion: () => invoke<string>("app_version"),
   clipboardText: () => invoke<string>("clipboard_text"),
   aiAsk: (question: Question, lang: string) => invoke<Answer>("ai_ask", { question, lang }),
-  checkUpdate: () => invoke<{ version: string; notes: string; portable: boolean } | null>("check_update"),
-  /** Does not come back when it works: the installer closes this window and starts the new version. */
-  installUpdate: () => invoke<void>("install_update"),
+  checkUpdate: () => invoke<Release | null>("check_update"),
+  /** Downloads the release last offered, or the rest of it, and checks it; `update-progress` tells how far it is. */
+  updateDownload: () => invoke<void>("update_download"),
+  updateStop: () => invoke<void>("update_stop"),
+  /** Does not come back when it works: this window closes and the new version starts. */
+  updateInstall: (stuckText: string) => invoke<void>("update_install", { stuckText }),
+  /** What became of an update, told once. */
+  updateOutcome: () => invoke<["updated" | "rolled_back" | "not_installed", string] | null>("update_outcome"),
   openRegistry: (keyPath: string) => invoke<void>("open_registry", { keyPath }),
   systemTool: (name: string) => invoke<void>("system_tool", { name }),
   loadPrefs: () => invoke<Record<string, unknown> | null>("load_prefs"),
   savePrefs: (prefs: unknown) => invoke<void>("save_prefs", { prefs }),
+  aiKeySaved: () => invoke<boolean>("ai_key_saved"),
+  aiKeySet: (key: string) => invoke<void>("ai_key_set", { key }),
+  aiKeyClear: () => invoke<void>("ai_key_clear"),
+  aiProblem: (baseUrl: string, model: string) => invoke<string | null>("ai_problem", { baseUrl, model }),
   saveTextFile: (path: string, contents: string) => invoke<void>("save_text_file", { path, contents }),
   uninstallRun: (id: string, modify: boolean, quiet: boolean) =>
     invoke<RunResult>("uninstall_run", { id, modify, quiet }),
@@ -100,8 +129,22 @@ export const api = {
   installerOf: (id: string) => invoke<InstallerInfo | null>("installer_of", { id }),
   installerHint: (path: string) => invoke<InstallerInfo>("installer_hint", { path }),
   updatesList: () => invoke<UpdatesReport>("updates_list"),
-  upgradeRun: (updates: UpdateItem[]) => invoke<UpgradeResult[]>("upgrade_run", { updates }),
-  uninstallCancel: () => invoke<void>("uninstall_cancel"),
+  /** Installs updates of the last check, one after another; `upgrade-event` tells how it goes. */
+  upgradeRun: (ids: string[], retry: boolean) => invoke<void>("upgrade_run", { ids, retry }),
+  /** Saves copies of the newer versions without installing them; told and stopped like `upgradeRun`. */
+  packageSave: (ids: string[], folder: string) => invoke<void>("package_save", { ids, folder }),
+  /** Fails with the reason when downloads cannot be kept below this folder. */
+  downloadsCheck: (folder: string) => invoke<void>("downloads_check", { folder }),
+  downloadsOverview: (folder: string) => invoke<{ folder: string; files: number; size_kb: number }>("downloads_overview", { folder }),
+  /** Deletes what RID downloaded and nothing else: all of it, or what is older than `days`. */
+  downloadsClean: (days: number | null) => invoke<Cleaned>("downloads_clean", { days }),
+  /** Starts no further update; `now` also ends the one at hand. */
+  upgradeStop: (now: boolean) => invoke<void>("upgrade_stop", { now }),
+  /** The packages vcpkg would rebuild for these updates. */
+  vcpkgPlan: (ids: string[]) => invoke<string[]>("vcpkg_plan", { ids }),
+  /** Stops the activity if it is the one running. */
+  cancelTask: (activity: Activity) => invoke<void>("cancel_task", { activity }),
+  quitAnyway: () => invoke<void>("quit_anyway"),
   scanLeftovers: (ids: string[]) => invoke<Leftover[]>("scan_leftovers", { ids }),
   scanOrphans: () => invoke<OrphanReport>("scan_orphans"),
   removeOrphans: (targets: Target[], permanent: boolean) => invoke<Report>("remove_orphans", { targets, permanent }),
@@ -110,11 +153,12 @@ export const api = {
   removeLeftovers: (label: string, ids: string[], targets: Target[], permanent: boolean) =>
     invoke<Report>("remove_leftovers", { label, ids, targets, permanent }),
   repoUrl: "https://github.com/Buggo404/RID-Uninstaller",
+  downloadsUrl: "https://github.com/Buggo404/RID-Uninstaller/releases/latest",
   removeEntries: (label: string, ids: string[]) => invoke<Report>("remove_entries", { label, ids }),
   quarantineList: () => invoke<BatchInfo[]>("quarantine_list"),
   quarantineRestore: (id: string) => invoke<string[]>("quarantine_restore", { id }),
   quarantinePurge: (id: string) => invoke<string[]>("quarantine_purge", { id }),
-  quarantinePurgeOld: (days: number) => invoke<number>("quarantine_purge_old", { days }),
+  quarantinePurgeOld: (days: number | null) => invoke<number>("quarantine_purge_old", { days }),
   startupList: () => invoke<StartupItem[]>("startup_list"),
   startupSetEnabled: (source: StartupSource, name: string, enabled: boolean) =>
     invoke<void>("startup_set_enabled", { source, name, enabled }),
@@ -148,13 +192,24 @@ export interface Answer {
 
 export type LaunchRequest =
   | { kind: "trace"; path: string }
-  | { kind: "uninstall"; app_id: string | null; shortcut: string }
+  | { kind: "uninstall"; shortcut: string }
   | { kind: "startup" }
   | { kind: "store_apps" };
+
+export interface Identified {
+  path: string;
+  /** What a shortcut leads to. */
+  target: string | null;
+  /** One id without a `reason` is the answer; otherwise these are suggestions. */
+  app_ids: string[];
+  reason: "missing" | "target_missing" | "unreadable" | "unsupported" | "shell_entry" | "system" | "not_installed" | "contains" | null;
+}
 
 export interface TraceResult {
   items: Target[];
   dropped: number;
+  /** Registry keys written to the settings of the administrator who approved the setup; not recorded. */
+  other_account: number;
   new_apps: App[];
 }
 
@@ -298,12 +353,55 @@ export interface Report {
   pending_reboot: string[];
 }
 
+/** Backend messages that the window puts in the user's language. */
+const knownMessages: [string, MsgKey][] = [
+  ["Administrator rights were not granted.", "err.declined"],
+  ["needs administrator rights", "err.needsAdmin"],
+  ["this program has no uninstaller", "err.noUninstaller"],
+  ["another task is still running", "launch.busy"],
+  ["no upgrade command for this package", "err.noUpgrade"],
+  ["this update could not be found again", "err.updateGone"],
+  ["vcpkg gave no plan for this upgrade", "err.noPlan"],
+  ["this folder does not exist", "err.noFolder"],
+  ["the download folder is a link to another place", "err.folderLink"],
+  ["the download folder cannot be written to", "err.folderWrite"],
+  ["the update could not be downloaded", "err.updNetwork"],
+  ["the downloaded update is not the published file", "err.updMismatch"],
+  ["the portable archive does not have the expected contents", "err.updMismatch"],
+  ["the program's folder cannot be written to", "err.updFolder"],
+  ["the installer was not started", "err.updInstaller"],
+  ["could not be terminated", "err.kill"],
+  ["something already exists at the original location", "err.restoreExists"],
+  ["the record names a file outside the quarantine", "err.restoreRecord"],
+  ["the record names a place outside your profile", "err.restoreRecord"],
+  ["the record names a key outside your registry", "err.restoreRecord"],
+  ["the saved registry data names keys outside its store", "err.restoreRecord"],
+  ["invalid file name in the record", "err.restoreRecord"],
+  ["saved by an earlier version in a folder others could change; restore this item by hand if you trust it", "err.restoreLegacy"],
+];
+
+/** The administrator prompt was answered with no: asking again for the next item would only repeat it. */
+export const isDeclined = (message: string) => message === knownMessages[0][0];
+
+export function localMessage(message: string): string {
+  const known = knownMessages.find(([text]) => message === text);
+  return known ? t(known[1]) : message;
+}
+
+/** "<item>: <reason>", with the reason in the user's language if it is a known one. */
+export function localProblem(problem: string): string {
+  const known = knownMessages.find(([text]) => problem.endsWith(`: ${text}`));
+  return known ? problem.slice(0, -known[0].length) + t(known[1]) : problem;
+}
+
 export interface BatchInfo {
   id: string;
   label: string;
   created: number;
   items: number;
   size_kb: number;
+  /** Where the record is kept: the user's own store, the administrators-only one, or a 0.2 portable copy's. */
+  store: "user" | "machine" | "legacy";
 }
 
 export function targetText(t: Target): string {

@@ -44,7 +44,9 @@ pub fn key_of(app: &App) -> Option<String> {
 }
 
 fn cache_file(key: &str) -> io::Result<PathBuf> {
-    let dir = paths::secure_dir()?.join("rules");
+    // Rules decide what an elevated Rid offers to delete: an administrator's copy is kept where only
+    // administrators can write, a user's copy in their own store, and neither reads the other's.
+    let dir = if crate::elevation::is_elevated() { paths::machine_store(true)? } else { paths::user_store()? }.join("rules");
     fs::create_dir_all(&dir)?;
     let hex: String = key.bytes().map(|b| format!("{b:02x}")).collect();
     Ok(dir.join(format!("{hex}.json")))

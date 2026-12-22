@@ -77,6 +77,21 @@ impl Roots {
         }
     }
 
+    /// The machine's folders with the per-user ones of the user this process works for. In an
+    /// elevated helper working for another account, those come from that user, not the helper's account.
+    pub fn for_acting_user() -> Roots {
+        let mut roots = Roots::from_system();
+        if let Some(user) = crate::elevation::acting_for() {
+            roots.profile = user.profile.clone();
+            roots.roaming = user.roaming.clone();
+            roots.local = user.local.clone();
+            roots.local_low = user.local_low.clone();
+            roots.desktops[0] = user.desktop.clone();
+            roots.start_menus[0] = user.start_menu.clone();
+        }
+        roots
+    }
+
     /// Folders that must survive, together with everything above them.
     fn protected(&self) -> Vec<String> {
         let mut dirs = vec![
@@ -98,6 +113,7 @@ impl Roots {
             // Rid's own records. Removing them from under itself would lose the undo history.
             self.program_data.join("Rid Uninstaller"),
             self.roaming.join("Rid Uninstaller"),
+            self.local.join("Rid Uninstaller"),
         ];
         for pf in &self.program_files {
             dirs.extend([pf.clone(), pf.join("Common Files"), pf.join("WindowsApps"), pf.join("Microsoft")]);

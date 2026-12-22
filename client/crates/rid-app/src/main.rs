@@ -10,7 +10,9 @@ use rid_core::ops::{self, BatchInfo, Report};
 use rid_core::procs::{self, Proc};
 use rid_core::safety::Roots;
 use rid_core::scan::{self, Leftover, Target};
-use rid_core::{ai, facts, icons, installer, orphans, paths, rules, shell, startup, trace, traced, uninstall, updates};
+use rid_core::paths::Scope;
+use rid_core::worker::{self, Job};
+use rid_core::{ai, downloads, elevation, facts, icons, installer, orphans, owner, paths, rules, secrets, selfupdate, shell, startup, traced, uninstall, updates, upgrade};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{Emitter, Manager};
@@ -28,22 +30,99 @@ struct AppState {
     /// The list as last shown. Removal works from this snapshot, because a program that has
     /// just been uninstalled is no longer in the registry but its leftovers still need its details.
     apps: Mutex<Vec<App>>,
+    /// Programs an earlier list had and the current one does not: a list read while a removal is
+    /// still being worked on must not take away the details it works from.
+    gone: Mutex<Vec<App>>,
+    /// The change to the system being made now. One at a time: an update and an uninstall would fight
+    /// over Windows Installer and over each other's files.
+    activity: Mutex<Option<Activity>>,
+    /// Stops the activity at hand. Set through `stop`, which names the activity it means.
     cancel: AtomicBool,
-    /// Result of the last install recording, until the user decides what to do with it.
-    pending_trace: Mutex<Vec<Target>>,
+    /// Lets the update at hand finish and starts no other.
+    stop_after: AtomicBool,
+    /// The user chose to quit although something is running.
+    quitting: AtomicBool,
+    /// What the last check offered. Updates are installed from here: the window only names them.
+    offered: Mutex<Vec<updates::Update>>,
+    /// Administrator work: in this process when it is elevated, otherwise in a helper started through UAC.
+    elevated: worker::Elevated,
     /// The list read while the window was still starting, for the first `list_apps`.
     prefetch: Mutex<Option<std::thread::JoinHandle<Inventory>>>,
+    own_update: OwnUpdate,
     /// The newest size-measuring pass; older ones stop when they see a newer number.
     sizing: AtomicU64,
 }
 
 type State<'a> = tauri::State<'a, AppState>;
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Activity {
+    Uninstall,
+    Trace,
+    Upgrade,
+    /// Removing leftovers or entries, restoring, reverting an installation.
+    Remove,
+    /// RID replaces itself. Its download is not an activity: it changes nothing and may take its time.
+    SelfUpdate,
+}
+
+/// RID's own update, from the check to the installation.
+#[derive(Default)]
+struct OwnUpdate {
+    /// What the server offers, and the file of it that this edition can use.
+    offer: Mutex<Option<(tauri_plugin_updater::Update, Option<selfupdate::Remote>)>>,
+    /// Downloaded, and its signature checked.
+    ready: Mutex<Option<Vec<u8>>>,
+    downloading: AtomicBool,
+    cancel: AtomicBool,
+}
+
+const BUSY: &str = "another task is still running";
+
+/// Held while an activity runs.
+struct Working<'a>(&'a AppState);
+
+impl Drop for Working<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut activity) = self.0.activity.lock() {
+            *activity = None;
+        }
+    }
+}
+
+impl AppState {
+    fn begin(&self, activity: Activity) -> CmdResult<Working<'_>> {
+        let mut now = self.activity.lock().map_err(err)?;
+        if now.is_some() {
+            return Err(BUSY.into());
+        }
+        *now = Some(activity);
+        self.cancel.store(false, Ordering::Relaxed);
+        self.stop_after.store(false, Ordering::Relaxed);
+        Ok(Working(self))
+    }
+
+    fn activity(&self) -> Option<Activity> {
+        self.activity.lock().ok().and_then(|a| *a)
+    }
+
+    /// Stops `activity` if that is what runs; a late click never hits whatever came after it.
+    fn stop(&self, activity: Activity) {
+        let Ok(now) = self.activity.lock() else { return };
+        if *now == Some(activity) {
+            self.cancel.store(true, Ordering::Relaxed);
+            self.elevated.cancel();
+        }
+    }
+}
+
 fn known(state: &AppState, ids: &[String]) -> CmdResult<Vec<App>> {
     let found: CmdResult<Vec<App>> = {
         let apps = state.apps.lock().map_err(err)?;
+        let gone = state.gone.lock().map_err(err)?;
         ids.iter()
-            .map(|id| apps.iter().find(|a| &a.id == id).cloned().ok_or_else(|| format!("unknown program: {id}")))
+            .map(|id| apps.iter().chain(gone.iter()).find(|a| &a.id == id).cloned().ok_or_else(|| format!("unknown program: {id}")))
             .collect()
     };
     // The list is shown before Windows Installer's locations are known; work on a program needs them.
@@ -70,7 +149,11 @@ fn list_apps(state: State) -> CmdResult<Inventory> {
         }
     }
     inv.apps.sort_by_cached_key(|a| a.name.to_lowercase());
-    *state.apps.lock().map_err(err)? = inv.apps.clone();
+    let mut apps = state.apps.lock().map_err(err)?;
+    let before = std::mem::replace(&mut *apps, inv.apps.clone());
+    let mut gone = state.gone.lock().map_err(err)?;
+    gone.retain(|g| !before.iter().any(|b| b.id == g.id));
+    gone.extend(before.into_iter().filter(|b| !inv.apps.iter().any(|a| a.id == b.id)));
     Ok(inv)
 }
 
@@ -119,70 +202,44 @@ struct TraceResult {
     items: Vec<Target>,
     /// Events Windows could not deliver. Non-zero means the recording is incomplete.
     dropped: u32,
+    /// Registry keys written to the settings of the administrator who approved the setup; not recorded.
+    other_account: u32,
     /// Programs that appeared in the installed list during the recording.
     new_apps: Vec<App>,
 }
 
-/// Runs a setup file under the tracer. Events are streamed to the window as `trace-event`.
+/// Runs a setup file under the tracer (which needs administrator rights). Events are streamed to the
+/// window as `trace-event`; the recording stays with the administrator side until it is saved or reverted.
 #[tauri::command(async)]
 fn trace_run(app: tauri::AppHandle, state: State, path: String, arguments: String) -> CmdResult<TraceResult> {
     if !Path::new(&path).is_file() {
         return Err(format!("no such file: {path}"));
     }
+    let _working = state.begin(Activity::Trace)?;
     let is_msi = Path::new(&path).extension().is_some_and(|x| x.eq_ignore_ascii_case("msi"));
     let command = match is_msi {
         true => format!("msiexec.exe /i \"{path}\" {arguments}"),
         false => format!("\"{path}\" {arguments}"),
     };
     let before: Vec<String> = inventory::list().apps.into_iter().map(|a| a.id).collect();
-    state.cancel.store(false, Ordering::Relaxed);
-    // Windows Installer works in its service process, also when a setup.exe merely wraps an MSI.
-    let recording = trace::record(command.trim(), true, &state.cancel, |event| {
+    let done: worker::TraceDone = state.elevated.run(Job::TraceRun { command: command.trim().to_string() }, &mut |event| {
         let _ = app.emit("trace-event", event);
-    })
-    .map_err(err)?;
-    let items = traced::reduce(&recording.events);
-    *state.pending_trace.lock().map_err(err)? = items.clone();
+    })?;
     let new_apps = inventory::list().apps.into_iter().filter(|a| !before.contains(&a.id)).collect();
-    Ok(TraceResult { items, dropped: recording.dropped, new_apps })
+    Ok(TraceResult { items: done.items, dropped: done.dropped, other_account: done.other_account, new_apps })
 }
 
 /// Keeps the last recording: for `app_id`, or as a list entry of its own named `custom_name`.
 #[tauri::command(async)]
 fn trace_save(state: State, app_id: Option<String>, custom_name: Option<String>, dependents: Vec<String>, append: bool) -> CmdResult {
-    let items = std::mem::take(&mut *state.pending_trace.lock().map_err(err)?);
-    let (id, name) = match (app_id, custom_name) {
-        (Some(id), _) => {
-            let name = inventory::list().apps.into_iter().find(|a| a.id == id).map(|a| a.name).unwrap_or_default();
-            (id, name)
-        }
-        (None, Some(name)) if !name.trim().is_empty() => (format!("TRACE:{}", name.trim()), name.trim().to_string()),
-        _ => return Err("nothing to attach the recording to".into()),
-    };
-    if append {
-        return traced::append(&id, items).map_err(err);
-    }
-    if id.starts_with("TRACE:") && traced::load(&id).is_some() {
-        return Err(format!("'{name}' already exists in the list, choose another name"));
-    }
-    traced::save(&traced::Record { app_id: id, name, created: traced::now(), items, dependents }).map_err(err)
+    state.elevated.run(Job::TraceSave { app_id, custom_name, dependents, append }, &mut |_| {})
 }
 
 /// Undoes the installation just recorded: removes everything it created.
 #[tauri::command(async)]
 fn trace_revert(state: State) -> CmdResult<Report> {
-    let items = std::mem::take(&mut *state.pending_trace.lock().map_err(err)?);
-    let keys: Vec<String> = items
-        .iter()
-        .filter_map(|i| match i {
-            Target::RegKey { key } => Some(key.clone()),
-            _ => None,
-        })
-        .collect();
-    let others = scan::other_program_dirs(&[], &inventory::list_full().apps);
-    // The freshly installed program is in `others`; its own folder is refused, which is why
-    // reverting is offered only when the installation registered nothing.
-    ops::remove("Reverted installation", &items, &Roots::from_system(), &others, &keys).map_err(err)
+    let _working = state.begin(Activity::Remove)?;
+    state.elevated.run(Job::TraceRevert, &mut |_| {})
 }
 
 #[tauri::command(async)]
@@ -191,8 +248,11 @@ fn trace_get(id: String) -> Option<traced::Record> {
 }
 
 #[tauri::command(async)]
-fn trace_forget(id: String) -> CmdResult {
-    traced::forget(&id).map_err(err)
+fn trace_forget(state: State, id: String) -> CmdResult {
+    if traced::load(&id).is_none() {
+        return Ok(());
+    }
+    state.elevated.run(Job::TraceForget { app_id: id }, &mut |_| {})
 }
 
 #[derive(Serialize, Clone)]
@@ -200,8 +260,8 @@ fn trace_forget(id: String) -> CmdResult {
 enum Launch {
     /// `--trace <setup file>`
     Trace { path: String },
-    /// `--uninstall-shortcut <file.lnk>`: the program found for it, if any.
-    Uninstall { app_id: Option<String>, shortcut: String },
+    /// `--uninstall-shortcut <file.lnk>`: the window finds the program, as for something dropped on it.
+    Uninstall { shortcut: String },
     /// `--startup`
     Startup,
     /// `--store-apps`
@@ -210,23 +270,28 @@ enum Launch {
 
 /// What this process was started for.
 #[tauri::command(async)]
-fn launch_request(state: State) -> CmdResult<Option<Launch>> {
-    launch(&std::env::args().skip(1).collect::<Vec<_>>(), &state)
+fn launch_request() -> Option<Launch> {
+    launch(&std::env::args().skip(1).collect::<Vec<_>>())
 }
 
 /// What a command line asks for (Explorer's context menu starts Rid this way).
-fn launch(args: &[String], state: &AppState) -> CmdResult<Option<Launch>> {
-    Ok(match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+fn launch(args: &[String]) -> Option<Launch> {
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["--trace", path] => Some(Launch::Trace { path: path.into() }),
-        ["--uninstall-shortcut", shortcut] => {
-            let apps = state.apps.lock().map_err(err)?;
-            let owner = scan::owner_of_shortcut(Path::new(shortcut), &apps, &Roots::from_system());
-            Some(Launch::Uninstall { app_id: owner.map(|a| a.id.clone()), shortcut: shortcut.into() })
-        }
+        ["--uninstall-shortcut", shortcut] => Some(Launch::Uninstall { shortcut: shortcut.into() }),
         ["--startup"] => Some(Launch::Startup),
         ["--store-apps"] => Some(Launch::StoreApps),
         _ => None,
-    })
+    }
+}
+
+/// Which installed program each of `paths` belongs to. The paths are only looked at.
+#[tauri::command(async)]
+fn identify(state: State, paths: Vec<String>) -> CmdResult<Vec<owner::Identified>> {
+    let mut apps = state.apps.lock().map_err(err)?.clone();
+    inventory::complete(&mut apps);
+    let roots = Roots::from_system();
+    Ok(paths.iter().map(|path| owner::identify(Path::new(path), &apps, &roots)).collect())
 }
 
 #[tauri::command]
@@ -234,10 +299,10 @@ fn context_menu_enabled() -> bool {
     shell::context_menu_enabled()
 }
 
-#[tauri::command]
-fn set_context_menu(enabled: bool, trace_label: String, uninstall_label: String) -> CmdResult {
-    let app = std::env::current_exe().map_err(err)?;
-    shell::set_context_menu(enabled, &app, &trace_label, &uninstall_label).map_err(err)
+/// Explorer's menu entries live under HKEY_LOCAL_MACHINE, for every user of the machine.
+#[tauri::command(async)]
+fn set_context_menu(state: State, enabled: bool, trace_label: String, uninstall_label: String) -> CmdResult {
+    state.elevated.run(Job::ContextMenu { enabled, trace_label, uninstall_label }, &mut |_| {})
 }
 
 #[tauri::command]
@@ -278,9 +343,47 @@ fn ai_ask(state: State, question: Question, lang: String) -> CmdResult<ai::Answe
         }
     };
     // A provider of the user's own, saved with the other preferences, takes the question away from the server.
-    let ai = load_prefs().get("ai").cloned().unwrap_or(Value::Null);
-    let provider = serde_json::from_value::<ai::Provider>(ai).ok();
+    let provider = ai_provider();
     ai::ask(rid_core::SERVER, provider.as_ref(), feature, &lang, facts)
+}
+
+/// The user's own provider: address and model from the preferences, the key from Credential Manager
+/// (or, until it could be moved there, from the preferences file of an older version).
+fn ai_provider() -> Option<ai::Provider> {
+    let saved = read_prefs();
+    let mut provider = serde_json::from_value::<ai::Provider>(saved.get("ai").cloned()?).ok()?;
+    if let Ok(Some(key)) = secrets::get(secrets::AI_KEY) {
+        provider.api_key = key;
+    }
+    Some(provider)
+}
+
+/// Whether a key for the user's own AI provider is stored. The key itself never goes back to the window.
+#[tauri::command]
+fn ai_key_saved() -> bool {
+    matches!(secrets::get(secrets::AI_KEY), Ok(Some(key)) if !key.is_empty()) || legacy_ai_key(&read_prefs()).is_some()
+}
+
+#[tauri::command]
+fn ai_key_set(key: String) -> CmdResult {
+    let key = key.trim();
+    if key.is_empty() {
+        return Err("the key is empty".into());
+    }
+    secrets::set(secrets::AI_KEY, key).map_err(err)?;
+    strip_legacy_ai_key()
+}
+
+#[tauri::command]
+fn ai_key_clear() -> CmdResult {
+    secrets::delete(secrets::AI_KEY).map_err(err)?;
+    strip_legacy_ai_key()
+}
+
+/// Why the provider cannot be used as entered, in the words `ai::ask` would use.
+#[tauri::command]
+fn ai_problem(base_url: String, model: String) -> Option<String> {
+    ai::Provider { base_url, model, ..Default::default() }.problem().map(str::to_string)
 }
 
 #[tauri::command]
@@ -297,11 +400,12 @@ fn app_version() -> &'static str {
 struct Release {
     version: String,
     notes: String,
-    /// The portable edition cannot run the installer over itself: the user fetches the new archive.
     portable: bool,
+    /// The server offers no file this edition could replace itself with: the user fetches it.
+    manual: bool,
+    /// It was tried before and did not work out, so it is not installed unasked.
+    failed: bool,
 }
-
-const DOWNLOADS: &str = "https://github.com/Buggo404/RID-Uninstaller/releases/latest";
 
 /// The updater for this program's server. Whatever the server says, an installer is only
 /// accepted when its signature matches the key built into the program (tauri.conf.json).
@@ -310,27 +414,112 @@ fn updater(app: &tauri::AppHandle) -> CmdResult<tauri_plugin_updater::Updater> {
     // to set, then cannot answer with a release it was told about earlier.
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let endpoint = format!("{}/v1/update?t={now}", rid_core::SERVER).parse().map_err(err)?;
-    app.updater_builder().endpoints(vec![endpoint]).map_err(err)?.build().map_err(err)
+    // The plugin would hide the window before it starts the installer, and leave it hidden when Windows was
+    // not allowed to; nothing here needs its clean-up.
+    app.updater_builder().endpoints(vec![endpoint]).map_err(err)?.on_before_exit(|| {}).build().map_err(err)
 }
 
 /// The newer release the server offers, if any.
 #[tauri::command]
 async fn check_update(app: tauri::AppHandle) -> CmdResult<Option<Release>> {
     let found = updater(&app)?.check().await.map_err(err)?;
-    Ok(found.map(|update| Release { notes: update.body.clone().unwrap_or_default(), version: update.version, portable: rid_core::paths::is_portable() }))
+    let state = app.state::<AppState>();
+    let own = &state.own_update;
+    let portable = paths::is_portable();
+    let Some(update) = found else {
+        *own.offer.lock().map_err(err)? = None;
+        return Ok(None);
+    };
+    let remote = selfupdate::remote(&update.raw_json, portable);
+    let release = Release {
+        notes: update.body.clone().unwrap_or_default(),
+        manual: remote.is_none(),
+        failed: selfupdate::failed_version().is_some_and(|v| v == update.version),
+        version: update.version.clone(),
+        portable,
+    };
+    let mut offer = own.offer.lock().map_err(err)?;
+    if offer.as_ref().is_none_or(|(_, before)| *before != remote) {
+        *own.ready.lock().map_err(err)? = None;
+    }
+    *offer = Some((update, remote));
+    Ok(Some(release))
 }
 
-/// Downloads the newer release, checks its signature and runs its installer, which closes
-/// this program, replaces it and starts it again.
+/// Downloads the release last offered, or the rest of it, and checks its signature. Nothing is installed.
+/// `update-progress` tells how far it is: bytes so far, and the total once it is known.
+#[tauri::command(async)]
+fn update_download(app: tauri::AppHandle, state: State) -> CmdResult {
+    let own = &state.own_update;
+    if own.ready.lock().map_err(err)?.is_some() {
+        return Ok(());
+    }
+    if own.downloading.swap(true, Ordering::Relaxed) {
+        return Err(BUSY.into());
+    }
+    own.cancel.store(false, Ordering::Relaxed);
+    let result = (|| {
+        let offer = own.offer.lock().map_err(err)?.clone();
+        let (mut update, Some(remote)) = offer.ok_or(selfupdate::NETWORK)? else { return Err(selfupdate::NETWORK.to_string()) };
+        let dir = selfupdate::folder().map_err(err)?;
+        let mut last: Option<std::time::Instant> = None;
+        let bytes = selfupdate::download(&remote, &dir, &own.cancel, &mut |done, total| {
+            if last.is_none_or(|l| l.elapsed().as_millis() >= 100) || total == Some(done) {
+                last = Some(std::time::Instant::now());
+                let _ = app.emit("update-progress", (done, total));
+            }
+        })?;
+        // The updater knows the installer's signature; this edition's file may be the other one.
+        update.signature = remote.signature;
+        if update.verify(&bytes).is_err() {
+            selfupdate::discard(&dir);
+            return Err(selfupdate::MISMATCH.to_string());
+        }
+        *own.ready.lock().map_err(err)? = Some(bytes);
+        Ok(())
+    })();
+    own.downloading.store(false, Ordering::Relaxed);
+    result
+}
+
+/// Stops the download; what has arrived is kept for the next time.
 #[tauri::command]
-async fn install_update(app: tauri::AppHandle) -> CmdResult {
-    if rid_core::paths::is_portable() {
-        return shell::open_url(DOWNLOADS).map_err(err);
+fn update_stop(state: State) {
+    state.own_update.cancel.store(true, Ordering::Relaxed);
+}
+
+/// Installs what was downloaded and ends this program: the installer, or the copy that replaces a portable
+/// one, starts it again. `stuck_text` is for the copy to show should neither version be complete.
+#[tauri::command(async)]
+fn update_install(window: tauri::WebviewWindow, state: State, stuck_text: String) -> CmdResult {
+    let _working = state.begin(Activity::SelfUpdate)?;
+    let (update, _) = state.own_update.offer.lock().map_err(err)?.clone().ok_or(selfupdate::NETWORK)?;
+    let mut ready = state.own_update.ready.lock().map_err(err)?;
+    let bytes = ready.as_ref().ok_or(selfupdate::NETWORK)?;
+    save_window(&window.as_ref().window());
+    // The helper is this same program file, which could not be replaced while it runs.
+    state.elevated.close();
+    if paths::is_portable() {
+        selfupdate::replace_with(bytes, &update.version, &stuck_text)?;
+        window.app_handle().exit(0);
+        return Ok(());
     }
-    match updater(&app)?.check().await.map_err(err)? {
-        Some(update) => update.download_and_install(|_, _| {}, || {}).await.map_err(err),
-        None => Ok(()),
+    selfupdate::installer_starts(&update.version).map_err(err)?;
+    // Checks the signature once more and does not come back when the installer has started.
+    let failed = update.install(bytes);
+    selfupdate::installer_did_not_start();
+    if matches!(failed, Err(tauri_plugin_updater::Error::Minisign(_))) {
+        *ready = None;
+        return Err(selfupdate::MISMATCH.into());
     }
+    Err("the installer was not started".into())
+}
+
+/// What became of an update, told once. Asked by the window when it works, which is what the copy that
+/// replaced a portable program waits for.
+#[tauri::command(async)]
+fn update_outcome() -> Option<(selfupdate::Outcome, String)> {
+    selfupdate::outcome()
 }
 
 #[tauri::command]
@@ -343,19 +532,72 @@ fn system_tool(name: String) -> CmdResult {
     shell::system_tool(&name).map_err(err)
 }
 
+fn prefs_file() -> PathBuf {
+    paths::data_dir().join("preferences.json")
+}
+
+/// The preferences as stored, key included if an older version put one there.
+fn read_prefs() -> Value {
+    fs::read_to_string(prefs_file()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null)
+}
+
+/// Written beside the file and moved over it, so that a crash or a full disk never leaves half a file.
+fn write_prefs(prefs: &Value) -> CmdResult {
+    let file = prefs_file();
+    if let Some(dir) = file.parent() {
+        fs::create_dir_all(dir).map_err(err)?;
+    }
+    let partial = file.with_extension("json.partial");
+    fs::write(&partial, serde_json::to_vec_pretty(prefs).map_err(err)?).map_err(err)?;
+    fs::rename(&partial, &file).map_err(err)
+}
+
+/// The key 0.2 and earlier kept in the preferences file.
+fn legacy_ai_key(prefs: &Value) -> Option<String> {
+    prefs.pointer("/ai/apiKey").and_then(Value::as_str).map(str::trim).filter(|k| !k.is_empty()).map(str::to_string)
+}
+
+fn without_ai_key(mut prefs: Value) -> Value {
+    if let Some(ai) = prefs.get_mut("ai").and_then(Value::as_object_mut) {
+        ai.remove("apiKey");
+    }
+    prefs
+}
+
+/// Drops the old copy of the key from the preferences file once Credential Manager has it, or the user removed it.
+fn strip_legacy_ai_key() -> CmdResult {
+    let saved = read_prefs();
+    if legacy_ai_key(&saved).is_some() { write_prefs(&without_ai_key(saved)) } else { Ok(()) }
+}
+
+/// The preferences for the window. A key left in the file by an older version moves to Credential
+/// Manager first; if that fails it stays where it is and keeps working, and is tried again next time.
 #[tauri::command]
 fn load_prefs() -> Value {
-    fs::read_to_string(paths::data_dir().join("preferences.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or(Value::Null)
+    let saved = read_prefs();
+    if let Some(key) = legacy_ai_key(&saved) {
+        let stored = match secrets::get(secrets::AI_KEY) {
+            Ok(Some(_)) => true,
+            Ok(None) => secrets::set(secrets::AI_KEY, &key).is_ok(),
+            Err(_) => false,
+        };
+        if stored {
+            let _ = write_prefs(&without_ai_key(saved.clone()));
+        }
+    }
+    without_ai_key(saved)
 }
 
 #[tauri::command]
 fn save_prefs(prefs: Value) -> CmdResult {
-    let dir = paths::data_dir();
-    fs::create_dir_all(&dir).map_err(err)?;
-    fs::write(dir.join("preferences.json"), serde_json::to_vec_pretty(&prefs).map_err(err)?).map_err(err)
+    let mut prefs = without_ai_key(prefs);
+    // A key that could not be moved yet is kept, or saving any setting would lose it.
+    if let Some(key) = legacy_ai_key(&read_prefs())
+        && let Some(ai) = prefs.get_mut("ai").and_then(Value::as_object_mut)
+    {
+        ai.insert("apiKey".into(), Value::String(key));
+    }
+    write_prefs(&prefs)
 }
 
 #[tauri::command]
@@ -374,19 +616,40 @@ struct RunResult {
 #[tauri::command(async)]
 fn uninstall_run(state: State, id: String, modify: bool, quiet: bool) -> CmdResult<RunResult> {
     let app = known(&state, std::slice::from_ref(&id))?.remove(0);
-    state.cancel.store(false, Ordering::Relaxed);
-    let outcome = if modify { uninstall::modify(&app, &state.cancel) } else { uninstall::uninstall(&app, quiet, &state.cancel) }
-        .map_err(|e| match e.raw_os_error() {
-            Some(740) => "This uninstaller needs administrator rights. Start Rid Uninstaller as administrator.".into(),
-            _ => err(e),
-        })?;
+    let _working = state.begin(Activity::Uninstall)?;
+    let elevated = || state.elevated.run::<uninstall::Outcome>(Job::Uninstall { app_id: id.clone(), modify, quiet }, &mut |_| {});
+    let outcome = if !elevation::is_elevated() && worker::uninstall_needs_admin(&app, &Roots::from_system()) {
+        elevated()?
+    } else {
+        let local = if modify { uninstall::modify(&app, &state.cancel) } else { uninstall::uninstall(&app, quiet, &state.cancel) };
+        match local {
+            Ok(outcome) => outcome,
+            // ERROR_ELEVATION_REQUIRED: a per-user program whose uninstaller asks for an administrator all the same.
+            Err(e) if e.raw_os_error() == Some(740) && !elevation::is_elevated() => elevated()?,
+            Err(e) => return Err(err(e)),
+        }
+    };
     let still_installed = inventory::list().apps.iter().any(|a| a.id == id);
     Ok(RunResult { exit_code: outcome.exit_code, cancelled: outcome.cancelled, still_installed })
 }
 
 #[tauri::command]
-fn uninstall_cancel(state: State) {
-    state.cancel.store(true, Ordering::Relaxed);
+fn cancel_task(state: State, activity: Activity) {
+    state.stop(activity);
+}
+
+/// Stops what is running and closes the window, after the user was asked.
+#[tauri::command(async)]
+fn quit_anyway(window: tauri::WebviewWindow, state: State) -> CmdResult {
+    if let Some(activity) = state.activity() {
+        state.stop(activity);
+    }
+    let patience = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while state.activity().is_some() && std::time::Instant::now() < patience {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    state.quitting.store(true, Ordering::Relaxed);
+    window.close().map_err(err)
 }
 
 /// For each program, whether it can be uninstalled without any window appearing.
@@ -422,47 +685,205 @@ struct UpdatesReport {
 fn updates_list(app: tauri::AppHandle, state: State) -> CmdResult<UpdatesReport> {
     let found = updates::list_with(|source, result| {
         let list = result.as_ref().map(Vec::as_slice).unwrap_or_default();
+        // The window shows these at once, so they can be chosen while other sources are still being asked.
+        if let Ok(mut offered) = state.offered.lock() {
+            offered.retain(|u| !list.iter().any(|new| new.id == u.id));
+            offered.extend_from_slice(list);
+        }
         let _ = app.emit("updates-source", (source.to_string(), list.to_vec(), result.as_ref().err().cloned()));
     });
     let mut apps = state.apps.lock().map_err(err)?.clone();
     let badges = updates::attach(&mut apps, &found.updates);
+    *state.offered.lock().map_err(err)? = found.updates.clone();
     Ok(UpdatesReport { updates: found.updates, warnings: found.warnings, badges })
+}
+
+#[derive(Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum UpgradeState {
+    Done,
+    /// Looked at again before a retry: nothing left to update.
+    Current,
+    Failed,
+    Cancelled,
+    NotRun,
 }
 
 #[derive(Serialize, Clone)]
 struct UpgradeResult {
     id: String,
-    ok: bool,
+    state: UpgradeState,
+    exit_code: Option<u32>,
+    reboot: bool,
+    advice: Option<upgrade::Advice>,
     message: String,
+    /// Where a copy was saved.
+    folder: Option<String>,
 }
 
-/// Installs the newer versions one after another, reporting each as it finishes.
-#[tauri::command(async)]
-fn upgrade_run(app: tauri::AppHandle, state: State, updates: Vec<updates::Update>) -> CmdResult<Vec<UpgradeResult>> {
-    state.cancel.store(false, Ordering::Relaxed);
-    let mut results = Vec::new();
-    for update in updates {
-        let id = update.id.clone();
-        let (ok, message) = match updates::upgrade_command(&update) {
-            None => (false, "no upgrade command for this package".to_string()),
-            Some(command) => match uninstall::run(&command, &state.cancel) {
-                Ok(outcome) if outcome.cancelled => (false, "cancelled".to_string()),
-                Ok(outcome) if outcome.exit_code == 0 => (true, String::new()),
-                Ok(outcome) => (false, format!("exit code {}", outcome.exit_code)),
-                Err(e) => (false, err(e)),
-            },
+impl UpgradeResult {
+    fn new(id: &str) -> UpgradeResult {
+        UpgradeResult { id: id.into(), state: UpgradeState::Failed, exit_code: None, reboot: false, advice: None, message: String::new(), folder: None }
+    }
+
+    fn set(&mut self, done: &upgrade::Done) {
+        self.state = match () {
+            _ if done.cancelled => UpgradeState::Cancelled,
+            _ if done.ok => UpgradeState::Done,
+            _ => UpgradeState::Failed,
         };
-        let cancelled = message == "cancelled";
-        let result = UpgradeResult { id, ok, message };
-        let _ = app.emit("upgrade-done", result.clone());
-        results.push(result);
-        if cancelled {
-            break;
+        (self.exit_code, self.reboot, self.advice) = (Some(done.exit_code), done.reboot, done.advice);
+    }
+}
+
+/// What the window hears as `upgrade-event` while updates are installed.
+#[derive(Serialize, Clone)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum UpgradeEvent {
+    Start {
+        id: String,
+    },
+    Output {
+        id: String,
+        #[serde(flatten)]
+        output: upgrade::Output,
+    },
+    End(UpgradeResult),
+}
+
+/// Installs the updates named by `ids`, one after another, as the last check offered them. A `retry`
+/// first asks their package managers again, so that what has been updated meanwhile is left alone.
+#[tauri::command(async)]
+fn upgrade_run(app: tauri::AppHandle, state: State, ids: Vec<String>, retry: bool) -> CmdResult {
+    let _working = state.begin(Activity::Upgrade)?;
+    let tell = |event: UpgradeEvent| {
+        let _ = app.emit("upgrade-event", event);
+    };
+    let known: Vec<updates::Update> = state.offered.lock().map_err(err)?.iter().filter(|u| ids.contains(&u.id)).cloned().collect();
+    let mut unanswered = Vec::new();
+    let mut offered = known.clone();
+    if retry {
+        let mut sources: Vec<inventory::Source> = known.iter().map(|u| u.source).collect();
+        sources.dedup();
+        let again = updates::check(Some(&sources), |_, _| {});
+        let mut all = state.offered.lock().map_err(err)?;
+        all.retain(|u| !sources.contains(&u.source) || again.unanswered.contains(&u.source));
+        all.extend(again.updates.iter().cloned());
+        offered = again.updates;
+        unanswered = again.unanswered;
+    }
+    let mut declined = false;
+    for id in ids {
+        let mut result = UpgradeResult::new(&id);
+        let before = known.iter().find(|u| u.id == id);
+        if state.cancel.load(Ordering::Relaxed) || state.stop_after.load(Ordering::Relaxed) {
+            result.state = UpgradeState::NotRun;
+        } else if let Some(update) = offered.iter().find(|u| u.id == id) {
+            let needs_admin = worker::upgrade_needs_admin(update) && !elevation::is_elevated();
+            if needs_admin && declined {
+                // Asked once and refused; asking again for every package would not be an answer.
+                result.state = UpgradeState::NotRun;
+                result.message = worker::DECLINED.into();
+            } else {
+                tell(UpgradeEvent::Start { id: id.clone() });
+                let mut output = |output: upgrade::Output| tell(UpgradeEvent::Output { id: id.clone(), output });
+                let outcome = if needs_admin {
+                    state.elevated.run::<upgrade::Done>(Job::Upgrade { update: update.clone() }, &mut |event| {
+                        // Cancelled while the UAC prompt was up: there was no job yet that could be told.
+                        if state.cancel.load(Ordering::Relaxed) {
+                            state.elevated.cancel();
+                        }
+                        if let Ok(o) = serde_json::from_value(event) {
+                            output(o);
+                        }
+                    })
+                } else {
+                    upgrade::run(update, &state.cancel, &mut output)
+                };
+                match outcome {
+                    Ok(done) => result.set(&done),
+                    Err(e) => {
+                        declined |= e == worker::DECLINED;
+                        result.message = e;
+                    }
+                }
+            }
+        } else if before.is_some_and(|u| !unanswered.contains(&u.source)) {
+            result.state = UpgradeState::Current;
+        } else {
+            result.message = "this update could not be found again".into();
         }
+        tell(UpgradeEvent::End(result));
     }
     // The installed versions have changed: read them again for the next list.
     inventory::warm_up();
-    Ok(results)
+    Ok(())
+}
+
+/// Saves a copy of the newer versions named by `ids`, one after another, without installing them. Told and
+/// stopped like `upgrade_run`, but a run of its own: a copy that fails says nothing about an update.
+#[tauri::command(async)]
+fn package_save(app: tauri::AppHandle, state: State, ids: Vec<String>, folder: String) -> CmdResult {
+    let _working = state.begin(Activity::Upgrade)?;
+    let tell = |event: UpgradeEvent| {
+        let _ = app.emit("upgrade-event", event);
+    };
+    let offered = state.offered.lock().map_err(err)?.clone();
+    for id in ids {
+        let mut result = UpgradeResult::new(&id);
+        if state.cancel.load(Ordering::Relaxed) || state.stop_after.load(Ordering::Relaxed) {
+            result.state = UpgradeState::NotRun;
+        } else if let Some(update) = offered.iter().find(|u| u.id == id) {
+            tell(UpgradeEvent::Start { id: id.clone() });
+            match downloads::save(update, &folder, &state.cancel, &mut |output| tell(UpgradeEvent::Output { id: id.clone(), output })) {
+                Ok((done, at)) => {
+                    result.set(&done);
+                    result.folder = at.map(|p| p.to_string_lossy().into_owned());
+                }
+                Err(e) => result.message = e,
+            }
+        } else {
+            result.message = "this update could not be found again".into();
+        }
+        tell(UpgradeEvent::End(result));
+    }
+    Ok(())
+}
+
+/// Whether downloads can be kept below this folder.
+#[tauri::command(async)]
+fn downloads_check(folder: String) -> CmdResult {
+    downloads::check(&folder).map_err(err)
+}
+
+#[tauri::command(async)]
+fn downloads_overview(folder: String) -> CmdResult<downloads::Overview> {
+    downloads::overview(&folder).map_err(err)
+}
+
+/// Deletes what RID downloaded: all of it, or what is older than `days`. Not while something is being downloaded.
+#[tauri::command(async)]
+fn downloads_clean(state: State, days: Option<u64>) -> CmdResult<downloads::Cleaned> {
+    let _working = state.begin(Activity::Remove)?;
+    downloads::clean(days).map_err(err)
+}
+
+/// Starts no further update; `now` also ends the one at hand.
+#[tauri::command]
+fn upgrade_stop(state: State, now: bool) {
+    if state.activity() == Some(Activity::Upgrade) {
+        state.stop_after.store(true, Ordering::Relaxed);
+        if now {
+            state.stop(Activity::Upgrade);
+        }
+    }
+}
+
+/// The packages vcpkg would rebuild for these updates, to be shown before anything is done.
+#[tauri::command(async)]
+fn vcpkg_plan(state: State, ids: Vec<String>) -> CmdResult<Vec<String>> {
+    let chosen: Vec<updates::Update> = state.offered.lock().map_err(err)?.iter().filter(|u| ids.contains(&u.id)).cloned().collect();
+    updates::vcpkg_plan(&chosen)
 }
 
 #[derive(Serialize)]
@@ -516,63 +937,78 @@ fn kill_processes(state: State, ids: Vec<String>, pids: Vec<u32>) -> CmdResult<V
     let dirs: Vec<_> =
         known(&state, &ids)?.iter().filter_map(|app| scan::program_folder(app, &installed, &roots)).collect();
     // Each pid is re-checked against the programs' folders; a pid from anywhere else is refused.
-    Ok(pids
-        .iter()
-        .filter_map(|&pid| {
-            let results: Vec<_> = dirs.iter().map(|dir| procs::kill(pid, dir)).collect();
-            if results.iter().any(Result::is_ok) { None } else { Some(format!("{pid}: could not be terminated")) }
-        })
-        .collect())
-}
-
-/// Registry keys that the recordings of `ids` show those programs created.
-fn recorded_keys(ids: &[String]) -> Vec<String> {
-    ids.iter()
-        .filter_map(|id| traced::load(id))
-        .flat_map(|r| r.items)
-        .filter_map(|item| match item {
-            Target::RegKey { key } => Some(key),
-            _ => None,
-        })
-        .collect()
-}
-
-fn remove(label: &str, ids: &[String], apps: &[App], targets: &[Target]) -> CmdResult<Report> {
-    let installed = inventory::list_full().apps;
-    let removing: Vec<&str> = ids.iter().map(String::as_str).collect();
-    let others = scan::other_program_dirs(&removing, &installed);
-    // Keys this program's recording or its rules name get the wider key check; from the cache
-    // only, so that what may be removed is exactly what the scan could have offered.
-    let mut keys = recorded_keys(ids);
-    keys.extend(apps.iter().flat_map(|a| rules::keys(&rules::cached(a))));
-    let report = ops::remove(label, targets, &Roots::from_system(), &others, &keys).map_err(err)?;
-    // A recording describes an installation that is now gone. Checked after the removal,
-    // which is what takes the program's entry off the list.
-    let still_installed = inventory::list().apps;
-    for id in ids.iter().filter(|id| !still_installed.iter().any(|a| &a.id == *id)) {
-        let _ = traced::forget(id);
+    let refused: Vec<u32> = pids.iter().copied().filter(|&pid| !dirs.iter().any(|dir| procs::kill(pid, dir).is_ok())).collect();
+    if refused.is_empty() {
+        return Ok(Vec::new());
     }
+    // Processes of another account, or elevated ones: the administrator side checks and ends them.
+    let still_running: Vec<u32> = refused.into_iter().filter(|&pid| dirs.iter().any(|dir| procs::running_in(dir).iter().any(|p| p.pid == pid))).collect();
+    if still_running.is_empty() || elevation::is_elevated() {
+        return Ok(still_running.iter().map(|pid| format!("{pid}: could not be terminated")).collect());
+    }
+    state.elevated.run(Job::Kill { app_ids: ids, pids: still_running }, &mut |_| {})
+}
+
+/// Removes `targets`: what lies in the user's own profile and `HKEY_CURRENT_USER` here, into the user's
+/// store; the rest with administrator rights, into the machine store. One report for both, in the order of
+/// `targets`.
+fn remove(state: &AppState, label: &str, ids: &[String], apps: &[App], targets: &[Target], permanent: bool) -> CmdResult<Report> {
+    let roots = Roots::from_system();
+    let (mine, machine) = if elevation::is_elevated() { (Vec::new(), targets.to_vec()) } else { ops::split_by_scope(targets, &roots) };
+    let user_report = if mine.is_empty() {
+        None
+    } else {
+        let installed = inventory::list_full().apps;
+        let removing: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let others = scan::other_program_dirs(&removing, &installed);
+        // Keys this program's recording or its rules name get the wider key check; from the cache only, so
+        // that what may be removed is exactly what the scan could have offered.
+        let mut keys = worker::recorded_keys(ids);
+        keys.extend(apps.iter().flat_map(|a| rules::keys(&rules::cached(a))));
+        let mut report = ops::remove_in(Scope::User, label, &mine, &roots, &others, &keys).map_err(err)?;
+        if permanent {
+            ops::make_permanent(&mut report);
+        }
+        Some(report)
+    };
+    // The administrator side also drops the recordings of programs that are now gone; with no machine items
+    // it is only asked when there is such a recording.
+    let gone_with_record = || {
+        let installed = inventory::list().apps;
+        ids.iter().any(|id| !installed.iter().any(|a| &a.id == id) && traced::load(id).is_some())
+    };
+    let machine_report = if !machine.is_empty() || gone_with_record() {
+        let job = Job::Remove {
+            label: label.into(),
+            ids: ids.to_vec(),
+            rule_names: apps.iter().map(|a| a.name.clone()).collect(),
+            targets: machine,
+            permanent,
+        };
+        match state.elevated.run::<Report>(job, &mut |_| {}) {
+            Ok(report) => Some(report),
+            // What needed an administrator stays, and says why; what was the user's is done.
+            Err(reason) => Some(Report {
+                log: ops::split_by_scope(targets, &roots)
+                    .1
+                    .into_iter()
+                    .map(|target| ops::LogEntry { target, ok: false, message: reason.clone() })
+                    .collect(),
+                ..Report::default()
+            }),
+        }
+    } else {
+        None
+    };
+    let (report, _) = ops::merge_reports(targets, user_report, machine_report);
     Ok(report)
 }
 
 #[tauri::command(async)]
 fn remove_leftovers(state: State, label: String, ids: Vec<String>, targets: Vec<Target>, permanent: bool) -> CmdResult<Report> {
+    let _working = state.begin(Activity::Remove)?;
     let apps = known(&state, &ids)?;
-    let mut report = remove(&label, &ids, &apps, &targets)?;
-    // Removal always goes through quarantine, which is where the safety checks and the handling of
-    // files in use live; "permanent" empties the batch straight after. Not when files wait for a
-    // restart: they arrive in quarantine after it, and without their batch nothing would clear them.
-    if permanent
-        && report.pending_reboot.is_empty()
-        && let Some(batch) = report.batch.take()
-    {
-        match ops::purge(&batch) {
-            // Files still loaded by a running program go at the next restart.
-            Ok(at_restart) => report.pending_reboot = at_restart,
-            Err(_) => report.batch = Some(batch),
-        }
-    }
-    Ok(report)
+    remove(&state, &label, &ids, &apps, &targets, permanent)
 }
 
 /// Global leftover scan: no program is being removed, so every item must stand on its own
@@ -584,31 +1020,41 @@ fn scan_orphans() -> CmdResult<orphans::Report> {
 }
 
 #[tauri::command(async)]
-fn remove_orphans(targets: Vec<Target>, permanent: bool) -> CmdResult<Report> {
-    let installed = inventory::list_full().apps;
-    let others = scan::other_program_dirs(&[], &installed);
-    let mut report = ops::remove("Leftover scan", &targets, &Roots::from_system(), &others, &[]).map_err(err)?;
-    if permanent
-        && report.pending_reboot.is_empty()
-        && let Some(batch) = report.batch.take()
-    {
-        match ops::purge(&batch) {
-            Ok(at_restart) => report.pending_reboot = at_restart,
-            Err(_) => report.batch = Some(batch),
+fn remove_orphans(state: State, targets: Vec<Target>, permanent: bool) -> CmdResult<Report> {
+    let _working = state.begin(Activity::Remove)?;
+    let roots = Roots::from_system();
+    let (mine, machine) = if elevation::is_elevated() { (Vec::new(), targets.clone()) } else { ops::split_by_scope(&targets, &roots) };
+    let user_report = if mine.is_empty() {
+        None
+    } else {
+        let others = scan::other_program_dirs(&[], &inventory::list_full().apps);
+        let mut report = ops::remove_in(Scope::User, "Leftover scan", &mine, &roots, &others, &[]).map_err(err)?;
+        if permanent {
+            ops::make_permanent(&mut report);
         }
-    }
-    Ok(report)
+        Some(report)
+    };
+    let machine_report = if machine.is_empty() {
+        None
+    } else {
+        Some(state.elevated.run::<Report>(Job::RemoveOrphans { targets: machine.clone(), permanent }, &mut |_| {}).unwrap_or_else(|reason| Report {
+            log: machine.into_iter().map(|target| ops::LogEntry { target, ok: false, message: reason.clone() }).collect(),
+            ..Report::default()
+        }))
+    };
+    Ok(ops::merge_reports(&targets, user_report, machine_report).0)
 }
 
 /// Removes only the entries from the installed-programs list, nothing else.
 #[tauri::command(async)]
 fn remove_entries(state: State, label: String, ids: Vec<String>) -> CmdResult<Report> {
+    let _working = state.begin(Activity::Remove)?;
     let targets: Vec<Target> = known(&state, &ids)?
         .iter()
         .filter(|a| !a.reg_path.is_empty())
         .map(|a| Target::RegKey { key: a.reg_path.clone() })
         .collect();
-    remove(&label, &ids, &[], &targets)
+    remove(&state, &label, &ids, &[], &targets, false)
 }
 
 #[tauri::command(async)]
@@ -616,22 +1062,42 @@ fn quarantine_list() -> Vec<BatchInfo> {
     ops::list()
 }
 
+/// Whether work on batch `id` needs the administrator side.
+fn batch_needs_admin(id: &str) -> CmdResult<bool> {
+    let store = ops::Store::of(id).ok_or("invalid batch id")?;
+    Ok(store.needs_admin() && !elevation::is_elevated())
+}
+
 #[tauri::command(async)]
-fn quarantine_restore(id: String) -> CmdResult<Vec<String>> {
+fn quarantine_restore(state: State, id: String) -> CmdResult<Vec<String>> {
+    let _working = state.begin(Activity::Remove)?;
+    if batch_needs_admin(&id)? {
+        return state.elevated.run(Job::Restore { batch: id }, &mut |_| {});
+    }
     ops::restore(&id).map_err(err)
 }
 
 /// Returns the files that are in use and will be deleted at the next restart.
 #[tauri::command(async)]
-fn quarantine_purge(id: String) -> CmdResult<Vec<String>> {
+fn quarantine_purge(state: State, id: String) -> CmdResult<Vec<String>> {
+    if batch_needs_admin(&id)? {
+        return state.elevated.run(Job::Purge { batch: id }, &mut |_| {});
+    }
     ops::purge(&id).map_err(err)
 }
 
-/// Drops quarantine batches older than `days`. The retention period is the user's choice,
-/// so the window asks for this once its preferences are loaded.
+/// Drops quarantine batches older than `days`. The retention period is the user's choice, so the window
+/// asks for this once its preferences are loaded. The user's own batches go now; the machine's whenever
+/// administrator rights are at hand anyway (no UAC prompt just for housekeeping).
 #[tauri::command(async)]
-fn quarantine_purge_old(days: u64) -> usize {
-    ops::purge_older_than(days)
+fn quarantine_purge_old(state: State, days: Option<u64>) -> usize {
+    state.elevated.set_keep_days(days);
+    let Some(days) = days else { return 0 };
+    let mut dropped = ops::purge_older_than(days);
+    if state.elevated.connected() {
+        dropped += state.elevated.run::<usize>(Job::PurgeExpired { days }, &mut |_| {}).unwrap_or(0);
+    }
+    dropped
 }
 
 #[tauri::command(async)]
@@ -656,17 +1122,26 @@ fn startup_list(state: State) -> CmdResult<Vec<startup::Item>> {
 }
 
 #[tauri::command(async)]
-fn startup_set_enabled(source: startup::Source, name: String, enabled: bool) -> CmdResult {
+fn startup_set_enabled(state: State, source: startup::Source, name: String, enabled: bool) -> CmdResult {
+    if worker::startup_needs_admin(source) && !elevation::is_elevated() {
+        return state.elevated.run(Job::StartupEnable { source, name, enabled }, &mut |_| {});
+    }
     startup::set_enabled(source, &name, enabled, &Roots::from_system()).map_err(err)
 }
 
 #[tauri::command(async)]
-fn startup_delete(source: startup::Source, name: String) -> CmdResult {
+fn startup_delete(state: State, source: startup::Source, name: String) -> CmdResult {
+    if worker::startup_needs_admin(source) && !elevation::is_elevated() {
+        return state.elevated.run(Job::StartupDelete { source, name }, &mut |_| {});
+    }
     startup::delete(source, &name, &Roots::from_system()).map_err(err)
 }
 
 #[tauri::command(async)]
-fn startup_add(to: startup::AddTo, name: String, exe: String, arguments: String) -> CmdResult {
+fn startup_add(state: State, to: startup::AddTo, name: String, exe: String, arguments: String) -> CmdResult {
+    if worker::startup_add_needs_admin(to) && !elevation::is_elevated() {
+        return state.elevated.run(Job::StartupAdd { to, name, exe, arguments }, &mut |_| {});
+    }
     startup::add(to, &name, &exe, &arguments, &Roots::from_system()).map_err(err)
 }
 
@@ -737,6 +1212,18 @@ fn save_window(window: &tauri::Window) {
 }
 
 fn main() {
+    // The elevated helper: no window, no single-instance hand-over; it only serves the window that started it.
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some(worker::SWITCH) {
+        std::process::exit(worker::serve(&args[2..]));
+    }
+    // The copy of a portable program that replaces it with a newer version.
+    if args.get(1).map(String::as_str) == Some(selfupdate::SWITCH) {
+        std::process::exit(selfupdate::serve(&args[2..]));
+    }
+    if selfupdate::must_give_way() {
+        return;
+    }
     if rid_core::paths::is_portable() {
         // The browser engine's profile stays beside the program too. Safe: no other thread exists yet.
         unsafe { std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", rid_core::paths::data_dir().join("webview")) };
@@ -767,7 +1254,7 @@ fn main() {
                 let _ = window.unminimize();
                 let _ = window.set_focus();
             }
-            if let Ok(Some(request)) = launch(args.get(1..).unwrap_or_default(), &app.state::<AppState>()) {
+            if let Some(request) = launch(args.get(1..).unwrap_or_default()) {
                 let _ = app.emit("launch", request);
             }
         }));
@@ -776,8 +1263,15 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .on_window_event(|window, event| {
-            if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let state = window.state::<AppState>();
+                if state.activity().is_some() && !state.quitting.load(Ordering::Relaxed) {
+                    api.prevent_close();
+                    let _ = window.emit("close-busy", ());
+                    return;
+                }
                 save_window(window);
+                state.elevated.close();
             }
         })
         .manage(AppState { prefetch: Mutex::new(Some(std::thread::spawn(inventory::list))), ..AppState::default() })
@@ -785,8 +1279,11 @@ fn main() {
             // The window is created hidden and shown here in the theme's own colour, so
             // nothing white is on screen while the page loads.
             if let Some(window) = app.get_webview_window("main") {
+                if let Ok(hwnd) = window.hwnd() {
+                    app.state::<AppState>().elevated.set_parent(hwnd.0 as isize);
+                }
                 restore_window(&window);
-                let dark = match load_prefs().get("theme").and_then(Value::as_str) {
+                let dark = match read_prefs().get("theme").and_then(Value::as_str) {
                     Some("dark") => true,
                     Some("light") => false,
                     _ => window.theme().is_ok_and(|t| t == tauri::Theme::Dark),
@@ -803,6 +1300,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             list_apps,
             msi_locations,
+            identify,
             dir_sizes,
             open_folder,
             open_url,
@@ -811,18 +1309,32 @@ fn main() {
             clipboard_text,
             ai_ask,
             check_update,
-            install_update,
+            update_download,
+            update_stop,
+            update_install,
+            update_outcome,
             system_tool,
             load_prefs,
             save_prefs,
+            ai_key_saved,
+            ai_key_set,
+            ai_key_clear,
+            ai_problem,
             save_text_file,
             uninstall_run,
-            uninstall_cancel,
+            cancel_task,
+            quit_anyway,
+            upgrade_stop,
+            vcpkg_plan,
             quiet_support,
             installer_of,
             installer_hint,
             updates_list,
             upgrade_run,
+            package_save,
+            downloads_check,
+            downloads_overview,
+            downloads_clean,
             scan_leftovers,
             processes,
             kill_processes,

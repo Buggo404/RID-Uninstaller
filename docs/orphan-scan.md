@@ -109,8 +109,8 @@ A finding is never produced when a probe fails with access denied or an I/O erro
 - Scheduled tasks are backed up as XML (from `Windows\System32\Tasks` with a `schtasks /Query /XML`
   fallback) and unregistered; restore re-creates them with `schtasks /Create /XML`.
 - `safety::check_task` rejects malformed paths and every task under `\Microsoft`; drivers and
-  kernel services are never offered; service and task removal still go through the existing
-  elevated manifest and administrator-only checks.
+  kernel services are never offered; service and task removal run in the
+  administrator helper (`rid-core/src/worker.rs`), which checks each target again.
 
 ## Deliberate limits
 
@@ -142,10 +142,9 @@ A finding is never produced when a probe fails with access denied or an I/O erro
 - `safety::tests::scheduled_task_paths_are_checked` covers task-path allow/deny cases;
   `ops::tests::orphan_scan_targets_go_through_quarantine_and_restore` removes a scan finding
   through the quarantine and restores it.
-- The full `cargo test -p rid-core` suite reports 95 passed and 1 pre-existing failure:
-  `ops::tests::purging_a_batch_with_a_file_in_use_leaves_nothing_behind_in_quarantine` fails on
-  an unelevated shell because scheduling delay-until-reboot deletion needs the privilege; the
-  same failure occurs on the base commit.
+- Run the full `cargo test -p rid-core` suite as administrator:
+  `ops::tests::purging_a_batch_with_a_file_in_use_leaves_nothing_behind_in_quarantine` schedules a
+  deletion for the next restart, which needs that privilege.
 - `vue-tsc --noEmit` and `vite build` succeed for the window and all five languages;
   `cargo check -p rid-cli` and `cargo check -p rid-app` succeed.
 - A real Tauri window smoke run on 2026-12-17 opened **Restos** in Spanish and auto-scanned 29

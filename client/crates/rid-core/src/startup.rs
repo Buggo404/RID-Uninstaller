@@ -10,7 +10,7 @@ use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersio
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::core::{HSTRING, Interface};
-use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_ALL_ACCESS, KEY_READ, KEY_WOW64_64KEY, RegType};
+use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_ALL_ACCESS, KEY_READ, KEY_WOW64_64KEY, RegType};
 use winreg::{RegKey, RegValue};
 
 use crate::safety::{Roots, norm};
@@ -86,21 +86,23 @@ impl Source {
     }
 }
 
-fn hive(name: &str) -> RegKey {
-    RegKey::predef(if name == "HKLM" { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER })
+/// HKLM, or the `HKEY_CURRENT_USER` of the user this process works for, and the prefix for paths below it.
+fn hive(name: &str) -> (RegKey, String) {
+    if name == "HKLM" { (RegKey::predef(HKEY_LOCAL_MACHINE), String::new()) } else { crate::elevation::current_user_hive() }
 }
 
 /// Task Manager's switch: a binary value whose first byte is even when enabled, odd when disabled.
 fn approved(hive_name: &str, list: &str, name: &str) -> bool {
-    hive(hive_name)
-        .open_subkey_with_flags(format!(r"{APPROVED}\{list}"), KEY_READ | KEY_WOW64_64KEY)
+    let (root, prefix) = hive(hive_name);
+    root.open_subkey_with_flags(format!(r"{prefix}{APPROVED}\{list}"), KEY_READ | KEY_WOW64_64KEY)
         .and_then(|k| k.get_raw_value(name))
         .map(|v| v.bytes.first().is_none_or(|b| b % 2 == 0))
         .unwrap_or(true)
 }
 
 fn set_approved(hive_name: &str, list: &str, name: &str, enabled: bool) -> io::Result<()> {
-    let (key, _) = hive(hive_name).create_subkey_with_flags(format!(r"{APPROVED}\{list}"), KEY_ALL_ACCESS | KEY_WOW64_64KEY)?;
+    let (root, prefix) = hive(hive_name);
+    let (key, _) = root.create_subkey_with_flags(format!(r"{prefix}{APPROVED}\{list}"), KEY_ALL_ACCESS | KEY_WOW64_64KEY)?;
     let mut bytes = vec![if enabled { 2u8 } else { 3 }, 0, 0, 0];
     // Windows stores the time of disabling after the flag; all zeroes when enabled.
     let ticks = if enabled {
@@ -195,7 +197,8 @@ pub fn list(roots: &Roots) -> Vec<Item> {
 
     for source in [Source::HklmRun, Source::HklmRun32, Source::HklmRunOnce, Source::HklmRunOnce32, Source::HkcuRun, Source::HkcuRunOnce] {
         let Some((hive_name, key, switch)) = source.registry() else { continue };
-        let Ok(k) = hive(hive_name).open_subkey_with_flags(&key, KEY_READ | KEY_WOW64_64KEY) else { continue };
+        let (root, prefix) = hive(hive_name);
+        let Ok(k) = root.open_subkey_with_flags(format!("{prefix}{key}"), KEY_READ | KEY_WOW64_64KEY) else { continue };
         for (name, value) in k.enum_values().flatten() {
             if name.is_empty() {
                 continue;
@@ -233,7 +236,7 @@ pub fn list(roots: &Roots) -> Vec<Item> {
         l.push(Source::Task, task.path, task.name, command, exe, task.enabled, false);
     }
 
-    if let Ok(root) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(STORE_TASKS) {
+    if let Ok(root) = crate::elevation::hkcu_open(STORE_TASKS, KEY_READ) {
         for family in root.enum_keys().flatten() {
             let Ok(package) = root.open_subkey(&family) else { continue };
             for task in package.enum_keys().flatten() {
@@ -271,7 +274,7 @@ pub fn set_enabled(source: Source, name: &str, enabled: bool, roots: &Roots) -> 
     match source {
         Source::Task => tasks::set_enabled(name, enabled),
         _ => {
-            let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(format!(r"{STORE_TASKS}\{name}"))?;
+            let key = crate::elevation::hkcu_create(&format!(r"{STORE_TASKS}\{name}"), KEY_ALL_ACCESS)?;
             key.set_value("State", &if enabled { 2u32 } else { 1u32 })
         }
     }
@@ -292,14 +295,15 @@ pub fn delete(source: Source, name: &str, roots: &Roots) -> io::Result<()> {
     } else {
         return Err(io::Error::other("a Store app's startup task can only be disabled"));
     };
-    let report = ops::remove(&format!("Startup: {name}"), &[target], roots, &[], &[])?;
+    let scope = ops::scope_of(&target, roots);
+    let report = ops::remove_in(scope, &format!("Startup: {name}"), &[target], roots, &[], &[])?;
     match report.log.first() {
         Some(entry) if !entry.ok => Err(io::Error::other(entry.message.clone())),
         _ => Ok(()),
     }
 }
 
-#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AddTo {
     HkcuRun,
@@ -323,7 +327,8 @@ pub fn add(to: AddTo, name: &str, exe: &str, arguments: &str, roots: &Roots) -> 
     match to {
         AddTo::HkcuRun | AddTo::HklmRun => {
             let hive_name = if to == AddTo::HklmRun { "HKLM" } else { "HKCU" };
-            let (key, _) = hive(hive_name).create_subkey_with_flags(format!(r"{CV}\Run"), KEY_ALL_ACCESS | KEY_WOW64_64KEY)?;
+            let (root, prefix) = hive(hive_name);
+            let (key, _) = root.create_subkey_with_flags(format!(r"{prefix}{CV}\Run"), KEY_ALL_ACCESS | KEY_WOW64_64KEY)?;
             if key.get_raw_value(name).is_ok() {
                 return Err(io::Error::other(format!("a startup entry named '{name}' already exists")));
             }
@@ -377,7 +382,7 @@ mod tests {
         assert!(approved("HKCU", "Run", &name), "no switch means enabled");
         set_approved("HKCU", "Run", &name, false).unwrap();
         let disabled = approved("HKCU", "Run", &name);
-        let key = hive("HKCU").open_subkey_with_flags(format!(r"{APPROVED}\Run"), KEY_ALL_ACCESS).unwrap();
+        let key = hive("HKCU").0.open_subkey_with_flags(format!(r"{APPROVED}\Run"), KEY_ALL_ACCESS).unwrap();
         let raw = key.get_raw_value(&name).map(|v| v.bytes.to_vec());
         set_approved("HKCU", "Run", &name, true).unwrap();
         let enabled = approved("HKCU", "Run", &name);

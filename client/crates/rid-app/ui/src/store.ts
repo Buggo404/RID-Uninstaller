@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import { computed, reactive, ref } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import {
   type App,
   type Category,
@@ -9,10 +9,14 @@ import {
   type StartupItem,
   type TraceRecord,
   type UpdateItem,
-  type UpgradeResult,
   api,
+  localMessage,
+  canSave,
 } from "./api";
+import { t } from "./i18n";
 import { prefs } from "./prefs";
+import { confirmBox, notify } from "./ui";
+import { type Task, type UpgradeEvent, applyEvent, finished, newTask, reset, retryable } from "./upgradeTasks";
 
 // shortcut: a fixed window of days, make it a preference if people ask for another.
 const RECENT_DAYS = 7;
@@ -36,8 +40,11 @@ export const sizing = ref(0);
 export const category = ref<ListCategory>("apps");
 export const filter = ref("");
 export const selected = reactive(new Set<string>());
-/// `ask`: confirm even if the user turned confirmations off (requests coming from outside the window).
-export const job = ref<{ mode: JobMode; apps: App[]; ask?: boolean } | null>(null);
+/// `itemized`: programs found for something dropped on the window or picked in Explorer. Always confirmed,
+/// run in the given order, with the outcome of each shown.
+export const job = ref<{ mode: JobMode; apps: App[]; itemized?: boolean } | null>(null);
+/// Files, shortcuts and folders to find the programs of; `shell` when Explorer's menu sent them.
+export const dropped = ref<{ paths: string[]; shell?: boolean } | null>(null);
 /// The install-and-trace dialog: `null` closed, otherwise open (optionally appending to a program).
 export const tracing = ref<{ appendTo?: App; path?: string } | null>(null);
 export const tracedView = ref<TraceRecord | null>(null);
@@ -55,6 +62,17 @@ function savedSizes(): [string, number][] {
   }
 }
 const sizes = reactive(new Map<string, number>(savedSizes()));
+
+/** Resolves once the program list is not being read. */
+export const listReady = () =>
+  new Promise<void>((resolve) => {
+    if (!loading.value) return resolve();
+    const stop = watch(loading, (on) => {
+      if (on) return;
+      stop();
+      resolve();
+    });
+  });
 
 export const sizeOf = (a: App): number | null => a.size_kb ?? sizes.get(a.id) ?? null;
 
@@ -145,6 +163,15 @@ export async function refresh() {
     loading.value = false;
   }
   const ids = new Set(inv.value.apps.map((a) => a.id));
+  // The list comes without update badges; those of the last check still hold, except for programs now gone.
+  for (const [id, item] of [...upgradeOf]) {
+    const app = byId.value.get(id);
+    if (app) app.update = item.available;
+    else {
+      upgradeOf.delete(id);
+      upgrades.items = upgrades.items.filter((u) => u.id !== item.id);
+    }
+  }
   for (const id of [...selected]) if (!ids.has(id)) selected.delete(id);
   for (const id of [...sizes.keys()]) if (!ids.has(id)) sizes.delete(id);
 
@@ -191,6 +218,8 @@ export const leftovers = reactive({
   warnings: [] as string[],
   scanning: false,
   scanned: false,
+  /** Why the last scan failed. */
+  error: "",
   durationMs: 0,
   scannedRoots: 0,
   /** Which group the list shows; `all` shows every group. */
@@ -206,7 +235,11 @@ export async function refreshOrphans() {
   if (leftovers.scanning) return;
   leftovers.scanning = true;
   try {
-    const report = await api.scanOrphans();
+    const report = await api.scanOrphans().catch((e) => {
+      leftovers.error = String(e);
+      throw e;
+    });
+    leftovers.error = "";
     const first = !leftovers.scanned;
     const before = new Set(orphanChecked);
     leftovers.items = report.items;
@@ -231,6 +264,9 @@ export const startup = reactive({
   items: [] as StartupItem[],
   group: "all" as StartupGroup,
   loading: false,
+  /** Read at least once (an empty list counts), and why the last read failed. */
+  loaded: false,
+  error: "",
   adding: false,
 });
 
@@ -240,13 +276,26 @@ export function startupGroupOf(item: StartupItem): StartupGroup {
   return item.source.startsWith("folder") ? "folder" : "registry";
 }
 
-export async function refreshStartup() {
+let startupRun: Promise<void> | null = null;
+
+/** Reads the startup entries; a read already under way is shared rather than started twice. */
+export function refreshStartup(): Promise<void> {
+  if (startupRun) return startupRun;
   startup.loading = true;
-  try {
-    startup.items = await api.startupList();
-  } finally {
-    startup.loading = false;
-  }
+  startupRun = (async () => {
+    try {
+      startup.items = await api.startupList();
+      startup.loaded = true;
+      startup.error = "";
+    } catch (e) {
+      startup.error = String(e);
+      throw e;
+    } finally {
+      startup.loading = false;
+      startupRun = null;
+    }
+  })();
+  return startupRun;
 }
 
 /** Packages with a newer version, from every package manager the machine has. */
@@ -254,6 +303,9 @@ export const upgrades = reactive({
   items: [] as UpdateItem[],
   warnings: [] as string[],
   loading: false,
+  /** Checked at least once (finding nothing counts), and why the last check failed. */
+  checked: false,
+  error: "",
 });
 
 /** The update that belongs to an installed program, so the program list can install it. */
@@ -262,37 +314,77 @@ export const upgradeOf = reactive(new Map<string, UpdateItem>());
 const byName = (a: UpdateItem, b: UpdateItem) => a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true });
 const uniqueUpdates = (list: UpdateItem[]) => [...new Map(list.map((u) => [u.id, u])).values()].sort(byName);
 
-/** Progress and failures of the run in progress, so the window and the sidebar agree. */
+/** The last run of updates, kept until it is dismissed: pages can be switched while it goes on. */
 export const upgradeJob = reactive({
   running: false,
-  done: 0,
-  total: 0,
-  current: "",
-  failures: [] as { id: string; name: string; message: string }[],
+  /** Installing newer versions, or only saving copies of them. */
+  kind: "upgrade" as "upgrade" | "save",
+  /** Told to stop; the package at hand may still be finishing. */
+  stopping: false,
+  tasks: [] as Task[],
 });
 
-/**
- * Installs `items` one after another; the backend reports each as it ends. Afterwards both the
- * package list and the program list are read again, since versions have changed.
- */
-export async function upgradePackages(items: UpdateItem[]) {
-  if (!items.length || upgradeJob.running) return;
-  Object.assign(upgradeJob, { running: true, done: 0, total: items.length, current: items[0].name, failures: [] });
-  const unlisten = await listen<UpgradeResult>("upgrade-done", ({ payload }) => {
-    upgradeJob.done++;
-    upgradeJob.current = items[upgradeJob.done]?.name ?? "";
-    if (!payload.ok) {
-      const name = items.find((i) => i.id === payload.id)?.name ?? payload.id;
-      upgradeJob.failures.push({ id: payload.id, name, message: payload.message });
-    }
-  });
+/** vcpkg rebuilds whatever depends on a package too. That is shown first; the ids left are those agreed to. */
+async function agreed(ids: string[]): Promise<string[]> {
+  const vcpkg = ids.filter((id) => id.startsWith("VCPKG:"));
+  if (!vcpkg.length) return ids;
+  const rest = ids.filter((id) => !vcpkg.includes(id));
+  const plan = await api.vcpkgPlan(vcpkg).catch((e) => notify(localMessage(String(e))).then(() => null));
+  if (!plan) return rest;
+  const shown = plan.length > 20 ? [...plan.slice(0, 20), `… +${plan.length - 20}`] : plan;
+  return (await confirmBox(t("upd.vcpkgPlan", plan.length, shown.join("\n")))) ? ids : rest;
+}
+
+async function runUpgrades(tasks: Task[], retry: boolean) {
+  Object.assign(upgradeJob, { running: true, stopping: false });
+  let unlisten = () => {};
   try {
-    await api.upgradeRun(items);
+    unlisten = await listen<UpgradeEvent>("upgrade-event", ({ payload }) => applyEvent(upgradeJob.tasks, payload, Date.now()));
+    const ids = tasks.map((x) => x.id);
+    await (upgradeJob.kind === "save" ? api.packageSave(ids, prefs.downloadFolder) : api.upgradeRun(ids, retry));
+  } catch (e) {
+    // It never started, or ended without a word about these.
+    for (const x of upgradeJob.tasks) if (!finished(x)) Object.assign(x, { state: "not_run", message: String(e) });
   } finally {
     unlisten();
-    upgradeJob.running = false;
-    await Promise.all([refreshUpdates().catch(console.error), refresh().catch(console.error)]);
+    Object.assign(upgradeJob, { running: false, stopping: false });
+    // Versions have changed: both lists are read again.
+    if (upgradeJob.kind === "upgrade") {
+      // A check begun before the updates knows nothing of them, so it does not count as this one.
+      await updateRun?.catch(() => {});
+      await Promise.all([refreshUpdates().catch(console.error), refresh().catch(console.error)]);
+    }
   }
+}
+
+/** Installs `items` one after another. */
+export async function upgradePackages(items: UpdateItem[]) {
+  if (!items.length || upgradeJob.running) return;
+  const ids = await agreed(items.map((u) => u.id));
+  if (!ids.length || upgradeJob.running) return;
+  Object.assign(upgradeJob, { kind: "upgrade", tasks: items.filter((u) => ids.includes(u.id)).map(newTask) });
+  await runUpgrades(upgradeJob.tasks, false);
+}
+
+/** Saves copies of the newer versions, after asking: installing them later downloads them once more. */
+export async function savePackages(items: UpdateItem[]) {
+  const able = items.filter(canSave);
+  if (!able.length || upgradeJob.running) return;
+  const { folder } = await api.downloadsOverview(prefs.downloadFolder);
+  if (!(await confirmBox(t("dl.saveAsk", able.length, folder))) || upgradeJob.running) return;
+  Object.assign(upgradeJob, { kind: "save", tasks: able.map(newTask) });
+  await runUpgrades(upgradeJob.tasks, false);
+}
+
+/** Tries again what did not get done; the backend first checks what still needs it. */
+export async function retryUpgrades() {
+  if (upgradeJob.running) return;
+  const again = upgradeJob.tasks.filter(retryable).map((x) => x.id);
+  const ids = upgradeJob.kind === "save" ? again : await agreed(again);
+  const tasks = upgradeJob.tasks.filter((x) => ids.includes(x.id));
+  if (!tasks.length || upgradeJob.running) return;
+  tasks.forEach(reset);
+  await runUpgrades(tasks, true);
 }
 let updateRun: Promise<void> | null = null;
 
@@ -309,7 +401,12 @@ export function refreshUpdates(): Promise<void> {
       if (found.length) upgrades.items = uniqueUpdates([...upgrades.items, ...found]);
     });
     try {
-      const report = await api.updatesList();
+      const report = await api.updatesList().catch((e) => {
+        upgrades.error = String(e);
+        throw e;
+      });
+      upgrades.checked = true;
+      upgrades.error = "";
       upgrades.items = uniqueUpdates(report.updates);
       upgrades.warnings = report.warnings;
       const apps = new Map(inv.value.apps.map((a) => [a.id, a]));
@@ -327,4 +424,50 @@ export function refreshUpdates(): Promise<void> {
     }
   })();
   return updateRun;
+}
+
+/* Locating a search result: which page shows it, and which row there is to be brought into view. */
+
+export type SpotKind = "app" | "startup" | "update" | "leftover";
+
+/** The row a page should select and scroll to; `seq` makes locating the same row twice count twice. */
+export const spotlight = ref<{ kind: SpotKind; id: string; seq: number } | null>(null);
+let spotSeq = 0;
+
+export const startupKey = (i: StartupItem) => `${i.source}|${i.name}`;
+
+/**
+ * Opens the page that has the row and asks it to show it. Page filters are cleared so the row is not
+ * hidden, display preferences are left alone; a program under a collapsed parent has its parent opened
+ * for this session only. Returns false when the row is gone.
+ */
+export function locate(kind: SpotKind, id: string): boolean {
+  if (kind === "app") {
+    const app = byId.value.get(id);
+    if (!app) return false;
+    const parent = app.parent ? byId.value.get(app.parent) : undefined;
+    // Child rows only show under their parent; with them switched off the parent stands for them.
+    const shown = parent && !prefs.showUpdates ? parent : app;
+    view.value = "uninstaller";
+    category.value = shown.category;
+    if (parent && shown === app && prefs.updates !== "always" && (prefs.updates === "expanded") === toggled.has(parent.id)) {
+      if (toggled.has(parent.id)) toggled.delete(parent.id);
+      else toggled.add(parent.id);
+    }
+    id = shown.id;
+  } else if (kind === "startup") {
+    if (!startup.items.some((i) => startupKey(i) === id)) return false;
+    view.value = "startup";
+    startup.group = "all";
+  } else if (kind === "update") {
+    if (!upgrades.items.some((u) => u.id === id)) return false;
+    view.value = "updates";
+  } else {
+    if (!leftovers.items.some((o) => o.id === id)) return false;
+    view.value = "leftovers";
+    leftovers.group = "all";
+  }
+  filter.value = "";
+  spotlight.value = { kind, id, seq: ++spotSeq };
+  return true;
 }

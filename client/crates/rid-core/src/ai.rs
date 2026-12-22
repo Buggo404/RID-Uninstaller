@@ -31,16 +31,19 @@ pub struct Provider {
     pub base_url: String,
     pub api_key: String,
     pub model: String,
+    /// Switched off in Preferences: the settings are kept, the server answers. Older preferences
+    /// have no such switch; there, anything filled in means the provider is wanted.
+    pub enabled: Option<bool>,
 }
 
 impl Provider {
-    /// Anything filled in means the user chose a provider of their own.
-    fn wanted(&self) -> bool {
-        !self.base_url.trim().is_empty() || !self.model.trim().is_empty()
+    /// Whether the user chose a provider of their own.
+    pub fn wanted(&self) -> bool {
+        self.enabled.unwrap_or_else(|| !self.base_url.trim().is_empty() || !self.model.trim().is_empty())
     }
 
     /// Why it cannot be asked, if it cannot. The key may stay empty, local servers need none.
-    fn problem(&self) -> Option<&'static str> {
+    pub fn problem(&self) -> Option<&'static str> {
         let (url, model) = (self.base_url.trim(), self.model.trim());
         if url.is_empty() || model.is_empty() {
             return Some("the AI provider in Preferences needs both an address and a model");
@@ -310,7 +313,7 @@ mod tests {
 
     #[test]
     fn a_provider_needs_address_and_model() {
-        let ok = |url: &str, model: &str| Provider { base_url: url.into(), api_key: String::new(), model: model.into() }.problem().is_none();
+        let ok = |url: &str, model: &str| Provider { base_url: url.into(), model: model.into(), ..Default::default() }.problem().is_none();
         assert!(!ok("https://api.openai.com/v1", ""));
         assert!(ok("https://api.openai.com/v1", "gpt-4o-mini"));
         assert!(!ok("ftp://x", "m"));
@@ -347,7 +350,7 @@ mod tests {
             write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).unwrap();
             String::from_utf8_lossy(&request).into_owned()
         });
-        let provider = Provider { base_url: format!("http://127.0.0.1:{port}/v1/"), api_key: " secret ".into(), model: "qwen".into() };
+        let provider = Provider { base_url: format!("http://127.0.0.1:{port}/v1/"), api_key: " secret ".into(), model: "qwen".into(), ..Default::default() };
         let facts = serde_json::json!({ "name": "7-Zip" });
         let answer = ask("https://server.invalid", Some(&provider), "program", "ru", facts.as_object().unwrap().clone()).unwrap();
         assert_eq!((answer.summary.as_str(), answer.verdict.as_str(), answer.points.len()), ("A file archiver.", "safe", 1));
@@ -363,7 +366,7 @@ mod tests {
     #[test]
     fn a_half_set_up_provider_is_not_swapped_for_the_server() {
         // The server address is one nothing answers at: reaching for it would fail differently.
-        let half = Provider { base_url: "https://api.openai.com/v1".into(), api_key: "k".into(), model: String::new() };
+        let half = Provider { base_url: "https://api.openai.com/v1".into(), api_key: "k".into(), ..Default::default() };
         let said = ask("https://server.invalid", Some(&half), "program", "en", Map::new());
         assert_eq!(said.err().as_deref(), half.problem());
         assert!(!Provider::default().wanted());

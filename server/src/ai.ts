@@ -139,13 +139,34 @@ export async function ask(up: Upstream, prompt: string, language: string, facts:
   return parseAnswer(text);
 }
 
+/** Why a file of a release cannot be offered. `what` names it in the message. */
+function invalidFile(value: any, what: string, complete: boolean): string | null {
+  // Clients open this address in a browser, so it must be one that cannot be tampered with on the way.
+  if (typeof value?.url !== "string" || !/^https:\/\/[^\s]+$/.test(value.url) || value.url.length > 500) return `${what}url must be an https address`;
+  // Made with the updater key when the file is built; clients refuse a file it does not match.
+  if (typeof value.signature !== "string" || !/^[A-Za-z0-9+/=\s]{40,4000}$/.test(value.signature)) return `${what}signature is required (the contents of the file's .sig file)`;
+  if ((complete || value.sha256 !== undefined) && (typeof value.sha256 !== "string" || !/^[0-9a-f]{64}$/i.test(value.sha256.trim()))) return `${what}sha256 must be 64 hexadecimal digits`;
+  if ((complete || value.size !== undefined) && !(Number.isSafeInteger(value.size) && value.size > 0)) return `${what}size must be the file's length in bytes`;
+  return null;
+}
+
 /** Why `value` cannot be published as the current release, or `null` when it can. */
 export function invalidRelease(value: any): string | null {
   if (typeof value?.version !== "string" || !/^\d+\.\d+\.\d+$/.test(value.version)) return "version must look like 1.2.3";
-  // Clients open this address in a browser, so it must be one that cannot be tampered with on the way.
-  if (typeof value.url !== "string" || !/^https:\/\/[^\s]+$/.test(value.url) || value.url.length > 500) return "url must be an https address";
-  // Made with the updater key when the installer is built; clients refuse an installer it does not match.
-  if (typeof value.signature !== "string" || !/^[A-Za-z0-9+/=\s]{40,4000}$/.test(value.signature)) return "signature is required (the contents of the installer's .sig file)";
+  // The installer's digest and size came later than its signature, so scripts written before may leave them out.
+  const problem = invalidFile(value, "", false) ?? (value.portable === undefined ? null : invalidFile(value.portable, "portable: ", true));
+  if (problem) return problem;
   if (value.notes !== undefined && (typeof value.notes !== "string" || value.notes.length > 2000)) return "notes must be text of at most 2000 characters";
   return null;
+}
+
+/** A valid release as it is stored and offered: known fields only. The installer's stay at the top, where 0.2 clients read them. */
+export function cleanRelease(value: any) {
+  const file = ({ url, signature, sha256, size }: any) => ({
+    url,
+    signature: signature.trim(),
+    ...(sha256 === undefined ? {} : { sha256: sha256.trim().toLowerCase() }),
+    ...(size === undefined ? {} : { size }),
+  });
+  return { version: value.version, ...file(value), notes: value.notes ?? "", ...(value.portable === undefined ? {} : { portable: file(value.portable) }) };
 }

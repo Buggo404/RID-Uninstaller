@@ -11,12 +11,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use windows::Win32::Storage::FileSystem::{MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW};
 use windows::core::{HSTRING, PCWSTR};
-use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_ALL_ACCESS, KEY_READ, KEY_WOW64_64KEY};
+use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_ALL_ACCESS, KEY_READ, KEY_WOW64_64KEY};
 use winreg::{RegKey, RegValue};
 
+use crate::paths::Scope;
 use crate::safety::{self, Roots, norm, within};
 use crate::scan::Target;
-use crate::{paths, tasks};
+use crate::{elevation, paths, tasks};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const QUARANTINE: &str = "RidQuarantine";
@@ -40,14 +41,14 @@ struct Manifest {
     items: Vec<Stored>,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct LogEntry {
     pub target: Target,
     pub ok: bool,
     pub message: String,
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Default)]
 pub struct Report {
     /// `None` when nothing was removed, so there is nothing to undo.
     pub batch: Option<String>,
@@ -57,13 +58,65 @@ pub struct Report {
     pub pending_reboot: Vec<String>,
 }
 
-#[derive(Serialize, Debug)]
+#[derive(Serialize, Deserialize, Debug)]
 pub struct BatchInfo {
     pub id: String,
     pub label: String,
     pub created: u64,
     pub items: usize,
     pub size_kb: u64,
+    /// Which store holds it; `legacy` is a portable copy's record from 0.2 or earlier (see `legacy`).
+    pub store: Store,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Store {
+    User,
+    Machine,
+    Legacy,
+}
+
+impl Store {
+    /// Batch ids say where they are kept: `u…` the user's store, `l…` a legacy record, digits the machine store
+    /// (as every batch of 0.2 and earlier was).
+    pub fn of(id: &str) -> Option<Store> {
+        let (store, rest) = match id.as_bytes().first()? {
+            b'u' => (Store::User, &id[1..]),
+            b'l' => (Store::Legacy, &id[1..]),
+            _ => (Store::Machine, id),
+        };
+        let plain = !rest.is_empty() && rest.len() <= 40 && rest.bytes().all(|b| b.is_ascii_digit() || b == b'-');
+        plain.then_some(store)
+    }
+
+    /// Whether working on it needs administrator rights.
+    pub fn needs_admin(self) -> bool {
+        self != Store::User
+    }
+}
+
+/// Which store a removal of `target` is recorded in: the user's own folders and `HKEY_CURRENT_USER` are the
+/// user's to change; everything else needs an administrator.
+pub fn scope_of(target: &Target, roots: &Roots) -> Scope {
+    let in_profile = |path: &str| {
+        let p = norm(Path::new(path));
+        let profile = norm(&roots.profile);
+        matches!((p, profile), (Some(p), Some(profile)) if within(&p, &profile))
+    };
+    match target {
+        Target::Dir { path } | Target::File { path } if in_profile(path) => Scope::User,
+        Target::RegKey { key } | Target::RegValue { key, .. } if hive_of(key) == Some(Scope::User) => Scope::User,
+        _ => Scope::Machine,
+    }
+}
+
+fn hive_of(key: &str) -> Option<Scope> {
+    match key.split_once('\\')?.0.to_ascii_uppercase().as_str() {
+        "HKCU" | "HKEY_CURRENT_USER" => Some(Scope::User),
+        "HKLM" | "HKEY_LOCAL_MACHINE" => Some(Scope::Machine),
+        _ => None,
+    }
 }
 
 pub(crate) fn system32(exe: &str) -> PathBuf {
@@ -88,19 +141,20 @@ fn run_output(exe: &str, args: &[&str]) -> io::Result<Vec<u8>> {
     }
 }
 
-fn batches_dir() -> io::Result<PathBuf> {
-    #[cfg(test)]
-    if let Some(base) = tests::BASE.with(|b| b.borrow().clone()) {
-        return Ok(base.join("manifests"));
+/// The records of one store. Reading the machine store needs no administrator; writing does.
+fn batches_dir(store: Store) -> io::Result<PathBuf> {
+    match store {
+        Store::User => Ok(paths::user_store()?.join("quarantine")),
+        Store::Machine => Ok(paths::machine_store(false)?.join("quarantine")),
+        Store::Legacy => paths::legacy_portable_store().map(|d| d.join("quarantine")).ok_or_else(|| io::Error::other("no earlier records here")),
     }
-    Ok(paths::secure_dir()?.join("quarantine"))
 }
 
 /// Where removed files of the volume `drive` (`C:`) wait. On the same volume as the
 /// originals, so quarantining is a rename: instant, and no second copy on disk.
 fn payload_base(drive: &str) -> io::Result<PathBuf> {
     #[cfg(test)]
-    if let Some(base) = tests::BASE.with(|b| b.borrow().clone()) {
+    if let Some(base) = paths::TEST_STORE.with(|b| b.borrow().clone()) {
         fs::create_dir_all(base.join("payload"))?;
         return Ok(base.join("payload"));
     }
@@ -110,6 +164,47 @@ fn payload_base(drive: &str) -> io::Result<PathBuf> {
     // wait inside are the user's and keep their own owner and permissions for the way back.
     paths::lock_down(&base, false)?;
     Ok(base)
+}
+
+/// Where the user's own removed files wait: in their local profile, which is where those files come
+/// from, so the move stays on one volume. Nothing there needs an administrator to put back.
+fn user_payload_base() -> io::Result<PathBuf> {
+    #[cfg(test)]
+    if let Some(base) = paths::TEST_STORE.with(|b| b.borrow().clone()) {
+        fs::create_dir_all(base.join("user-payload"))?;
+        return Ok(base.join("user-payload"));
+    }
+    let local = elevation::acting_for()
+        .map(|u| u.local.clone())
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
+        .ok_or_else(|| io::Error::other("LOCALAPPDATA is not set"))?;
+    let base = local.join("Rid Uninstaller").join("payload");
+    fs::create_dir_all(&base)?;
+    Ok(base)
+}
+
+/// Whether `stored` is the folder batch `id` keeps its files in, or lies inside it. Anything else a manifest
+/// names is refused, another batch's folder included.
+fn payload_allowed(store: Store, id: &str, stored: &Path) -> bool {
+    let Some(p) = norm(stored) else { return false };
+    let batch = stored_name(id).to_lowercase();
+    let base = match store {
+        Store::User => user_payload_base().ok().and_then(|b| norm(&b)),
+        Store::Machine | Store::Legacy => {
+            #[cfg(test)]
+            if let Some(base) = paths::TEST_STORE.with(|b| b.borrow().clone()) {
+                return norm(&base.join("payload").join(&batch)).is_some_and(|b| within(&p, &b));
+            }
+            return machine_payload(&p, &batch);
+        }
+    };
+    base.is_some_and(|b| within(&p, &format!(r"{b}\{batch}")))
+}
+
+/// `X:\RidQuarantine\<batch>` on any drive, or something inside it. `p` is in `norm` form.
+fn machine_payload(p: &str, batch: &str) -> bool {
+    let parts: Vec<&str> = p.split('\\').collect();
+    parts.len() >= 3 && parts[1] == QUARANTINE.to_lowercase() && parts[2] == batch
 }
 
 fn reg_type(id: u32) -> winreg::enums::RegType {
@@ -124,28 +219,65 @@ fn reg_type(id: u32) -> winreg::enums::RegType {
     }
 }
 
-/// Batch ids are generated here; anything else (`..`, separators) must never reach the filesystem.
-fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_digit() || b == b'-')
-}
-
-fn split_key(key: &str) -> io::Result<(RegKey, &str)> {
+/// The hive root and the path below it. `HKCU` is the hive of the user this process works for, which
+/// in an elevated helper working for someone else is `HKEY_USERS\<their SID>`.
+fn split_key(key: &str) -> io::Result<(RegKey, String)> {
     let (hive, path) = key.split_once('\\').ok_or_else(|| io::Error::other("not a registry key"))?;
-    let root = match hive.to_ascii_uppercase().as_str() {
-        "HKLM" | "HKEY_LOCAL_MACHINE" => HKEY_LOCAL_MACHINE,
-        "HKCU" | "HKEY_CURRENT_USER" => HKEY_CURRENT_USER,
-        _ => return Err(io::Error::other("not a registry key under HKLM or HKCU")),
-    };
-    Ok((RegKey::predef(root), path))
+    match hive.to_ascii_uppercase().as_str() {
+        "HKLM" | "HKEY_LOCAL_MACHINE" => Ok((RegKey::predef(HKEY_LOCAL_MACHINE), path.to_string())),
+        "HKCU" | "HKEY_CURRENT_USER" => {
+            let (root, prefix) = elevation::current_user_hive();
+            Ok((root, format!("{prefix}{path}")))
+        }
+        _ => Err(io::Error::other("not a registry key under HKLM or HKCU")),
+    }
 }
 
-/// `reg.exe` wants the long hive name spelled the way it prints it.
+/// `reg.exe` wants the short hive name; `HKCU` of a user worked for from another account is under `HKU`.
 fn reg_exe_name(key: &str) -> String {
-    match key.split_once('\\') {
-        Some((h, rest)) if h.eq_ignore_ascii_case("HKEY_LOCAL_MACHINE") => format!("HKLM\\{rest}"),
-        Some((h, rest)) if h.eq_ignore_ascii_case("HKEY_CURRENT_USER") => format!("HKCU\\{rest}"),
+    let Some((hive, rest)) = key.split_once('\\') else { return key.to_string() };
+    match hive.to_ascii_uppercase().as_str() {
+        "HKEY_LOCAL_MACHINE" | "HKLM" => format!("HKLM\\{rest}"),
+        "HKEY_CURRENT_USER" | "HKCU" => match elevation::acting_for() {
+            Some(user) => format!("HKU\\{}\\{rest}", user.sid),
+            None => format!("HKCU\\{rest}"),
+        },
         _ => key.to_string(),
     }
+}
+
+/// Reads a `reg export` file and checks that every section is under `allowed` (`HKEY_CURRENT_USER` for the
+/// user's store). Returns the text, with `HKEY_CURRENT_USER` pointed at the hive of the user worked for.
+fn checked_reg_file(file: &Path, allowed: &[&str]) -> io::Result<String> {
+    let bytes = fs::read(file)?;
+    // `reg export` writes UTF-16 with a byte order mark.
+    let text = match bytes.strip_prefix(&[0xFF, 0xFE]) {
+        Some(utf16) => String::from_utf16_lossy(&utf16.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()),
+        None => String::from_utf8_lossy(&bytes).into_owned(),
+    };
+    for line in text.lines().map(str::trim) {
+        if let Some(section) = line.strip_prefix('[') {
+            let section = section.strip_prefix('-').unwrap_or(section).to_ascii_uppercase();
+            if !allowed.iter().any(|a| section.starts_with(&format!("{a}\\")) || section.trim_end_matches(']') == *a) {
+                return Err(io::Error::other("the saved registry data names keys outside its store"));
+            }
+        }
+    }
+    Ok(match elevation::acting_for() {
+        Some(user) => text.replace("[HKEY_CURRENT_USER\\", &format!("[HKEY_USERS\\{}\\", user.sid)),
+        None => text,
+    })
+}
+
+/// Imports registry data checked by `checked_reg_file`, through a temporary copy in the same store.
+fn import_reg(text: &str, dir: &Path) -> io::Result<()> {
+    let temp = dir.join(format!("import-{}.reg", std::process::id()));
+    let mut bytes = vec![0xFF, 0xFE];
+    bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+    fs::write(&temp, bytes)?;
+    let result = run("reg.exe", &["import", &temp.to_string_lossy(), "/reg:64"]);
+    let _ = fs::remove_file(&temp);
+    result
 }
 
 fn delete_on_reboot(path: &Path) -> bool {
@@ -196,6 +328,7 @@ fn prune_empty_parents(path: &Path, roots: &Roots, others: &[PathBuf]) {
 
 struct Removal<'a> {
     id: String,
+    scope: Scope,
     dir: PathBuf,
     roots: &'a Roots,
     others: &'a [PathBuf],
@@ -217,8 +350,11 @@ impl Removal<'_> {
             return Ok("already gone".into());
         }
         let text = path.to_string_lossy().into_owned();
-        // Same volume as the original, so the move is a rename and needs no extra space.
-        let batch = payload_base(&text[..2])?.join(&self.id);
+        // Same volume as the original, so the move is a rename and needs no extra space. The user's own
+        // files wait in their own profile, where putting them back needs no administrator.
+        let in_profile = norm(&path).zip(norm(&self.roots.profile)).is_some_and(|(p, profile)| within(&p, &profile));
+        let base = if self.scope == Scope::User && in_profile { user_payload_base()? } else { payload_base(&text[..2])? };
+        let batch = base.join(&self.id);
         if !self.batch_dirs.contains(&batch) {
             // Must be new: a folder someone else put there first could be theirs to write to.
             fs::create_dir(&batch)?;
@@ -248,7 +384,7 @@ impl Removal<'_> {
             safety::check_key(key).map_err(io::Error::other)?;
         }
         let (root, path) = split_key(key)?;
-        if root.open_subkey_with_flags(path, KEY_READ | KEY_WOW64_64KEY).is_err() {
+        if root.open_subkey_with_flags(&path, KEY_READ | KEY_WOW64_64KEY).is_err() {
             return Ok("already gone".into());
         }
         let file = self.export(key)?;
@@ -261,7 +397,7 @@ impl Removal<'_> {
     fn reg_value(&mut self, key: &str, name: &str) -> io::Result<String> {
         safety::check_value(key).map_err(io::Error::other)?;
         let (root, path) = split_key(key)?;
-        let k = root.open_subkey_with_flags(path, KEY_ALL_ACCESS | KEY_WOW64_64KEY)?;
+        let k = root.open_subkey_with_flags(&path, KEY_ALL_ACCESS | KEY_WOW64_64KEY)?;
         let Ok(value) = k.get_raw_value(name) else { return Ok("already gone".into()) };
         k.delete_value(name)?;
         self.items.push(Stored::RegValue {
@@ -279,7 +415,7 @@ impl Removal<'_> {
         }
         let key = format!(r"HKLM\SYSTEM\CurrentControlSet\Services\{name}");
         let (root, path) = split_key(&key)?;
-        let Ok(k) = root.open_subkey_with_flags(path, KEY_READ | KEY_WOW64_64KEY) else {
+        let Ok(k) = root.open_subkey_with_flags(&path, KEY_READ | KEY_WOW64_64KEY) else {
             return Ok("already gone".into());
         };
         // Services hosted by Windows itself (svchost, drivers in System32) are never a program's leftovers.
@@ -318,22 +454,51 @@ impl Removal<'_> {
 /// Removes `targets`, each re-checked against the safety rules. `other_programs` are the
 /// folders of every installed program that is not being removed. `traced_keys` are registry
 /// keys that an install recording of the program being removed shows it created.
+///
+/// Recorded in the machine store, which needs administrator rights; see `remove_in` for the user's own.
 pub fn remove(label: &str, targets: &[Target], roots: &Roots, other_programs: &[PathBuf], traced_keys: &[String]) -> io::Result<Report> {
+    remove_in(Scope::Machine, label, targets, roots, other_programs, traced_keys)
+}
+
+/// `remove`, recorded in the store of `scope`. A user-scope removal refuses targets outside the user's
+/// own folders and `HKEY_CURRENT_USER`: those are an administrator's to change and record.
+pub fn remove_in(scope: Scope, label: &str, targets: &[Target], roots: &Roots, other_programs: &[PathBuf], traced_keys: &[String]) -> io::Result<Report> {
     let created = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let id = format!("{created}-{}", std::process::id());
-    let dir = batches_dir()?.join(&id);
+    let id = match scope {
+        Scope::User => format!("u{created}-{}", std::process::id()),
+        Scope::Machine => format!("{created}-{}", std::process::id()),
+    };
+    let store = if scope == Scope::User { Store::User } else { Store::Machine };
+    if scope == Scope::Machine {
+        // Creates and locks the store before anything is written into it.
+        paths::machine_store(true)?;
+    }
+    let dir = batches_dir(store)?.join(&id);
     fs::create_dir_all(&dir)?;
-    let mut removal =
-        Removal { id: id.clone(), dir: dir.clone(), roots, others: other_programs, traced_keys, items: Vec::new(), pending: Vec::new(), batch_dirs: Vec::new() };
+    let mut removal = Removal {
+        id: id.clone(),
+        scope,
+        dir: dir.clone(),
+        roots,
+        others: other_programs,
+        traced_keys,
+        items: Vec::new(),
+        pending: Vec::new(),
+        batch_dirs: Vec::new(),
+    };
 
     let mut log = Vec::new();
     for target in targets {
-        let result = match target {
-            Target::Dir { path } | Target::File { path } => removal.path(path),
-            Target::RegKey { key } => removal.reg_key(key),
-            Target::RegValue { key, name } => removal.reg_value(key, name),
-            Target::Service { name } => removal.service(name),
-            Target::Task { path } => removal.task(path),
+        let result = if scope == Scope::User && scope_of(target, roots) != Scope::User {
+            Err(io::Error::other("needs administrator rights"))
+        } else {
+            match target {
+                Target::Dir { path } | Target::File { path } => removal.path(path),
+                Target::RegKey { key } => removal.reg_key(key),
+                Target::RegValue { key, name } => removal.reg_value(key, name),
+                Target::Service { name } => removal.service(name),
+                Target::Task { path } => removal.task(path),
+            }
         };
         let (ok, message) = match result {
             Ok(m) => (true, m),
@@ -354,11 +519,40 @@ pub fn remove(label: &str, targets: &[Target], roots: &Roots, other_programs: &[
     Ok(Report { batch, log, pending_reboot: removal.pending })
 }
 
-fn read_manifest(id: &str) -> io::Result<Manifest> {
-    if !valid_id(id) {
-        return Err(io::Error::other("invalid batch id"));
+/// Splits `targets` by the store their removal belongs in, keeping their order within each.
+pub fn split_by_scope(targets: &[Target], roots: &Roots) -> (Vec<Target>, Vec<Target>) {
+    targets.iter().cloned().partition(|t| scope_of(t, roots) == Scope::User)
+}
+
+/// One report for removals recorded in two stores: the logs in the order of `targets`.
+pub fn merge_reports(targets: &[Target], user: Option<Report>, machine: Option<Report>) -> (Report, Vec<String>) {
+    let mut batches = Vec::new();
+    let mut entries = Vec::new();
+    let mut pending = Vec::new();
+    for report in [user, machine].into_iter().flatten() {
+        batches.extend(report.batch);
+        entries.extend(report.log);
+        pending.extend(report.pending_reboot);
     }
-    Ok(serde_json::from_slice(&fs::read(batches_dir()?.join(id).join("manifest.json"))?)?)
+    let mut log = Vec::with_capacity(entries.len());
+    for target in targets {
+        if let Some(at) = entries.iter().position(|e| &e.target == target) {
+            log.push(entries.remove(at));
+        }
+    }
+    log.extend(entries);
+    (Report { batch: batches.first().cloned(), log, pending_reboot: pending }, batches)
+}
+
+fn read_manifest(id: &str) -> io::Result<(Store, Manifest)> {
+    let store = Store::of(id).ok_or_else(|| io::Error::other("invalid batch id"))?;
+    let manifest: Manifest = serde_json::from_slice(&fs::read(batches_dir(store)?.join(stored_name(id)).join("manifest.json"))?)?;
+    Ok((store, manifest))
+}
+
+/// The folder name of a batch in its store: legacy records are listed with an `l` before their own id.
+fn stored_name(id: &str) -> &str {
+    if Store::of(id) == Some(Store::Legacy) { &id[1..] } else { id }
 }
 
 /// Quarantine folders (one per volume) that hold this batch's files.
@@ -377,51 +571,86 @@ fn payload_dirs(manifest: &Manifest) -> Vec<PathBuf> {
     dirs
 }
 
-pub fn list() -> Vec<BatchInfo> {
-    let mut out: Vec<BatchInfo> = batches_dir()
+fn list_store(store: Store) -> Vec<BatchInfo> {
+    batches_dir(store)
         .and_then(fs::read_dir)
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|e| {
-            let id = e.file_name().to_string_lossy().into_owned();
-            let m = read_manifest(&id).ok()?;
-            let size_kb = payload_dirs(&m).iter().map(|d| paths::dir_size_kb(d)).sum();
-            Some(BatchInfo { id, label: m.label, created: m.created, items: m.items.len(), size_kb })
+            let name = e.file_name().to_string_lossy().into_owned();
+            let id = if store == Store::Legacy { format!("l{name}") } else { name };
+            if Store::of(&id) != Some(store) {
+                return None;
+            }
+            let (_, m) = read_manifest(&id).ok()?;
+            let size_kb = payload_dirs(&m).iter().filter(|d| payload_allowed(store, &id, d)).map(|d| paths::dir_size_kb(d)).sum();
+            Some(BatchInfo { id, label: m.label, created: m.created, items: m.items.len(), size_kb, store })
         })
-        .collect();
+        .collect()
+}
+
+/// Every batch this user can see: their own, the machine's (readable without an administrator) and a
+/// portable copy's records from 0.2 or earlier.
+pub fn list() -> Vec<BatchInfo> {
+    let mut out: Vec<BatchInfo> = [Store::User, Store::Machine, Store::Legacy].into_iter().flat_map(list_store).collect();
     out.sort_by_key(|b| std::cmp::Reverse(b.created));
     out
 }
 
 /// Puts a batch back. Existing files and folders are never overwritten; items that could
 /// not be restored stay in quarantine and are named in the returned messages.
+///
+/// A store only gives back what belongs in it: the user's store only files of the user's profile and
+/// `HKEY_CURRENT_USER`, every store only files from its own quarantine folders. A legacy record, which
+/// anyone could have edited, gives back files only, and only from Rid's quarantine folders.
 pub fn restore(id: &str) -> io::Result<Vec<String>> {
-    let manifest = read_manifest(id)?;
-    let dir = batches_dir()?.join(id);
+    let (store, manifest) = read_manifest(id)?;
+    let dir = batches_dir(store)?.join(stored_name(id));
+    #[cfg(test)]
+    let roots = tests::ROOTS.with(|r| r.borrow().clone()).unwrap_or_else(Roots::for_acting_user);
+    #[cfg(not(test))]
+    let roots = Roots::for_acting_user();
     let mut problems = Vec::new();
     let mut remaining = Vec::new();
     for item in &manifest.items {
         let result = match item {
             Stored::Path { original, stored } => {
-                if fs::symlink_metadata(original).is_ok() {
+                if !payload_allowed(store, id, Path::new(stored)) {
+                    Err(io::Error::other("the record names a file outside the quarantine"))
+                } else if store == Store::User && scope_of(&Target::File { path: original.clone() }, &roots) != Scope::User {
+                    Err(io::Error::other("the record names a place outside your profile"))
+                } else if norm(Path::new(original)).is_none() {
+                    Err(io::Error::other(safety::Denied::Malformed))
+                } else if fs::symlink_metadata(original).is_ok() {
                     Err(io::Error::other("something already exists at the original location"))
                 } else {
                     fs::create_dir_all(Path::new(original).parent().unwrap_or(Path::new("")))
                         .and_then(|()| fs::rename(stored, original))
                 }
             }
+            _ if store == Store::Legacy => Err(io::Error::other(
+                "saved by an earlier version in a folder others could change; restore this item by hand if you trust it",
+            )),
             Stored::RegKey { file, .. } | Stored::Service { file, .. } => {
-                run("reg.exe", &["import", &dir.join(file).to_string_lossy(), "/reg:64"])
+                let allowed: &[&str] = if store == Store::User { &["HKEY_CURRENT_USER"] } else { &["HKEY_LOCAL_MACHINE", "HKEY_CURRENT_USER"] };
+                plain_file(file).and_then(|()| checked_reg_file(&dir.join(file), allowed)).and_then(|text| import_reg(&text, &dir))
             }
-            Stored::Task { path, file } => run(
-                "schtasks.exe",
-                &["/Create", "/TN", path.trim_start_matches('\\'), "/XML", &dir.join(file).to_string_lossy(), "/F"],
-            ),
-            Stored::RegValue { key, name, vtype, data } => split_key(key).and_then(|(root, path)| {
-                let (k, _) = root.create_subkey_with_flags(path, KEY_ALL_ACCESS | KEY_WOW64_64KEY)?;
-                k.set_raw_value(name, &RegValue { vtype: reg_type(*vtype), bytes: data.as_slice().into() })
+            Stored::Task { path, file } if store == Store::Machine => plain_file(file).and_then(|()| {
+                safety::check_task(path).map_err(io::Error::other)?;
+                run("schtasks.exe", &["/Create", "/TN", path.trim_start_matches('\\'), "/XML", &dir.join(file).to_string_lossy(), "/F"])
             }),
+            Stored::Task { .. } => Err(io::Error::other("scheduled tasks are restored with administrator rights")),
+            Stored::RegValue { key, name, vtype, data } => {
+                if store == Store::User && hive_of(key) != Some(Scope::User) {
+                    Err(io::Error::other("the record names a key outside your registry"))
+                } else {
+                    split_key(key).and_then(|(root, path)| {
+                        let (k, _) = root.create_subkey_with_flags(&path, KEY_ALL_ACCESS | KEY_WOW64_64KEY)?;
+                        k.set_raw_value(name, &RegValue { vtype: reg_type(*vtype), bytes: data.as_slice().into() })
+                    })
+                }
+            }
         };
         if let Err(e) = result {
             let what = match item {
@@ -444,6 +673,12 @@ pub fn restore(id: &str) -> io::Result<Vec<String>> {
     Ok(problems)
 }
 
+/// A file name of the batch's own folder, as `export` writes them: nothing that could lead elsewhere.
+fn plain_file(name: &str) -> io::Result<()> {
+    let plain = !name.is_empty() && name.len() < 40 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.') && !name.contains("..");
+    if plain { Ok(()) } else { Err(io::Error::other("invalid file name in the record")) }
+}
+
 /// Deletes everything under `path` that lets itself be deleted and returns what is left,
 /// children before the folders that hold them. A file some program has loaded is the usual reason.
 fn delete_what_can_go(path: &Path, left: &mut Vec<PathBuf>) {
@@ -460,12 +695,14 @@ fn delete_what_can_go(path: &Path, left: &mut Vec<PathBuf>) {
 }
 
 /// Deletes a batch for good. Files a running program still has loaded cannot be deleted now;
-/// Windows deletes those at the next restart, and they are returned.
+/// Windows deletes those at the next restart, and they are returned. Only files inside the store's own
+/// quarantine folders are deleted, whatever the record says.
 pub fn purge(id: &str) -> io::Result<Vec<String>> {
-    let manifest = read_manifest(id)?;
+    let (store, manifest) = read_manifest(id)?;
     let mut left = Vec::new();
-    for payload in payload_dirs(&manifest) {
-        delete_what_can_go(&payload, &mut left);
+    let payloads: Vec<PathBuf> = payload_dirs(&manifest).into_iter().filter(|d| payload_allowed(store, id, d)).collect();
+    for payload in &payloads {
+        delete_what_can_go(payload, &mut left);
         // The per-volume quarantine folder itself goes once its last batch is gone.
         let _ = payload.parent().map(fs::remove_dir);
     }
@@ -476,17 +713,44 @@ pub fn purge(id: &str) -> io::Result<Vec<String>> {
     }
     // Asked for after the batch folders, so the per-volume folder goes too if this was its last
     // batch; Windows leaves a folder that is not empty by then.
-    for quarantine in left.iter().filter_map(|p| payload_dirs(&manifest).into_iter().find(|d| d == p)?.parent().map(Path::to_path_buf)) {
+    for quarantine in left.iter().filter_map(|p| payloads.iter().find(|d| *d == p)?.parent().map(Path::to_path_buf)) {
         delete_on_reboot(&quarantine);
     }
-    fs::remove_dir_all(batches_dir()?.join(id))?;
+    fs::remove_dir_all(batches_dir(store)?.join(stored_name(id)))?;
     Ok(left.iter().filter(|p| !p.is_dir()).map(|p| p.to_string_lossy().into_owned()).collect())
 }
 
-/// Drops batches older than `days`. Returns how many were removed.
+/// For a removal the user asked to make permanent: empties its batch straight away. Removal always goes
+/// through quarantine, which is where the safety checks and the handling of files in use live. Not when
+/// files wait for a restart: they arrive in quarantine after it, and without their batch nothing would
+/// clear them. Files still loaded by a running program go at the next restart and are listed as such.
+pub fn make_permanent(report: &mut Report) {
+    if !report.pending_reboot.is_empty() {
+        return;
+    }
+    if let Some(batch) = report.batch.take() {
+        match purge(&batch) {
+            Ok(at_restart) => report.pending_reboot = at_restart,
+            Err(_) => report.batch = Some(batch),
+        }
+    }
+}
+
+/// Drops batches older than `days` from the stores this process may change: the user's own, and the
+/// machine's when elevated. Legacy records are never dropped unasked. Returns how many were removed.
 pub fn purge_older_than(days: u64) -> usize {
     let cutoff = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0).saturating_sub(days * 86_400);
-    list().iter().filter(|b| b.created < cutoff && purge(&b.id).is_ok()).count()
+    let admin = elevation::is_elevated();
+    list()
+        .iter()
+        .filter(|b| b.created < cutoff && (b.store == Store::User || (admin && b.store == Store::Machine)) && purge(&b.id).is_ok())
+        .count()
+}
+
+/// Machine batches older than `days`: what an elevated helper should drop, when one runs anyway.
+pub fn expired_machine_batches(days: u64) -> Vec<String> {
+    let cutoff = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0).saturating_sub(days * 86_400);
+    list_store(Store::Machine).into_iter().filter(|b| b.created < cutoff).map(|b| b.id).collect()
 }
 
 #[cfg(test)]

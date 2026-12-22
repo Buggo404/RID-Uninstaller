@@ -150,13 +150,15 @@ struct State {
     /// Names of open files and keys by kernel object: renames and value writes name only the object.
     files: HashMap<u64, String>,
     keys: HashMap<u64, String>,
+    /// Keys created or written in another person's hive, which are not this user's to record.
+    elsewhere: HashSet<String>,
     layouts: HashMap<(GUID, u16, u8), Layout>,
     out: Sender<Event>,
 }
 
 impl Shared {
     pub fn new(follow_msiexec: bool, out: Sender<Event>) -> Arc<Shared> {
-        let state = State { pids: HashSet::new(), files: HashMap::new(), keys: HashMap::new(), layouts: HashMap::new(), out };
+        let state = State { pids: HashSet::new(), files: HashMap::new(), keys: HashMap::new(), elsewhere: HashSet::new(), layouts: HashMap::new(), out };
         Arc::new(Shared { names: Names::new(), follow_msiexec, state: Mutex::new(state) })
     }
 
@@ -164,6 +166,11 @@ impl Shared {
         if let Ok(mut state) = self.state.lock() {
             state.pids.insert(pid);
         }
+    }
+
+    /// How many keys the setup wrote in another person's hive.
+    pub fn elsewhere(&self) -> u32 {
+        self.state.lock().map_or(0, |state| state.elsewhere.len() as u32)
     }
 
     pub fn forget(&self, pid: u32) {
@@ -289,10 +296,18 @@ impl State {
             };
             let full = full.trim_end_matches(SEP).to_string();
             self.keys.insert(object, full.clone());
-            return (id == 1 && number("Disposition")? == REG_CREATED_NEW_KEY).then(|| names.key(&full)).flatten().map(|key| Change::KeyCreated { key });
+            let created = id == 1 && number("Disposition")? == REG_CREATED_NEW_KEY;
+            if created && names.is_other_person(&full) {
+                self.elsewhere.insert(full.to_lowercase());
+            }
+            return created.then(|| names.key(&full)).flatten().map(|key| Change::KeyCreated { key });
         }
         let named = text("KeyName").filter(|n| n.starts_with(SEP)).map(str::to_string);
-        let key = names.key(&named.or_else(|| self.keys.get(&object).cloned())?)?;
+        let full = named.or_else(|| self.keys.get(&object).cloned())?;
+        if id == 5 && names.is_other_person(&full) {
+            self.elsewhere.insert(full.to_lowercase());
+        }
+        let key = names.key(&full)?;
         let name = || text("ValueName").unwrap_or_default().to_string();
         Some(match id {
             3 => Change::KeyDeleted { key },

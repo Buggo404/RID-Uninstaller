@@ -48,33 +48,14 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm tauri build
 
+      # The .sig files are what makes the installer and the portable archive acceptable to clients as an
+      # update. They are left out where the key is not available (pull requests from forks). Files signed
+      # afterwards with the code-signing certificate need them made again: client/scripts/sign.ps1 does both.
       - name: Collect
         shell: pwsh
-        run: |
-          New-Item -ItemType Directory dist | Out-Null
-          $setup = Get-ChildItem client/target/release/bundle/nsis/*-setup.exe
-          $version = $setup.Name -replace '^.*?_(\d+\.\d+\.\d+)_.*$', '$1'
-          Copy-Item $setup.FullName "dist/RID-Uninstaller-$version-setup.exe"
-          # The portable edition: the same two programs and the marker that keeps their data beside them.
-          New-Item -ItemType Directory portable | Out-Null
-          Copy-Item client/target/release/rid-app.exe "portable/Rid Uninstaller.exe"
-          Copy-Item client/target/release/rid.exe portable/
-          New-Item -ItemType File portable/portable | Out-Null
-          Compress-Archive portable/* "dist/RID-Uninstaller-$version-portable.zip"
-          Get-FileHash dist/* -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Set-Content dist/SHA256SUMS.txt
-
-      # What makes the installer acceptable to clients as an update. Skipped where the key is not
-      # available (pull requests from forks). An installer signed afterwards with the code-signing
-      # certificate needs this made again: client/scripts/sign.ps1 does both.
-      - name: Update signature
-        shell: pwsh
-        working-directory: client/crates/rid-app
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
-        run: |
-          if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { 'no updater key here'; exit 0 }
-          pnpm tauri signer sign (Get-ChildItem ../../../dist/*-setup.exe).FullName
+        run: client/scripts/dist.ps1 -Out dist
 
       - uses: actions/upload-artifact@v4
         with:
@@ -109,9 +90,9 @@ jobs:
       - name: Image
         run: docker build server
 
-  # A tag starting with v produces a draft release. The installer in it is not code-signed yet: sign
-  # it on the machine with the token (client/scripts/sign.ps1 -Stage installer), replace it and its
-  # .sig, then publish and enter the address and the .sig on the server's admin page.
+  # A tag starting with v produces a draft release. The files in it are not code-signed yet: sign on the
+  # machine with the token (client/scripts/sign.ps1), replace all of them with those from client/dist, then
+  # publish and enter both addresses, signatures, digests and sizes on the server's admin page.
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [client, server]

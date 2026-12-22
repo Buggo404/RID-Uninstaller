@@ -13,14 +13,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::System::Threading::{CREATE_SUSPENDED, CreateProcessW, PROCESS_INFORMATION, ResumeThread, STARTUPINFOW};
 use windows::core::PWSTR;
 
 pub use names::Names;
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Change {
     Created { path: String, dir: bool },
@@ -35,19 +35,22 @@ pub enum Change {
     ProcessExited,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Event {
     pub pid: u32,
     #[serde(flatten)]
     pub change: Change,
 }
 
-#[derive(Serialize, Debug, Default)]
+#[derive(Serialize, Deserialize, Debug, Default)]
 pub struct Recording {
     pub events: Vec<Event>,
     /// Events Windows could not deliver. Non-zero means the recording is incomplete and
     /// should not be trusted for removal.
     pub dropped: u32,
+    /// Registry keys written to another person's settings: the administrator's who approved the setup, when
+    /// the user is not one. Not theirs to remove, so only counted.
+    pub other_account: u32,
 }
 
 /// Runs `command` (a full command line) and records what it and its descendants change,
@@ -119,6 +122,7 @@ pub fn record(command: &str, follow_msiexec: bool, cancel: &AtomicBool, mut on_e
     for event in events.try_iter() {
         take(event, &mut setup, &mut recording);
     }
+    recording.other_account = shared.elsewhere();
     Ok(recording)
 }
 

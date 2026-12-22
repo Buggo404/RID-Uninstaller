@@ -1,15 +1,15 @@
 import { computed } from "vue";
-import { type App, api, appIcon } from "./api";
+import { type App, api, appIcon, localMessage } from "./api";
 import { t } from "./i18n";
 import type { MenuItem } from "./MenuList.vue";
-import { current, refresh, selection, start, tracedView, tracing, upgradeJob, upgradeOf, upgradePackages } from "./store";
+import { current, refresh, selection, start, tracedView, tracing, upgradeJob, upgradeOf, upgradePackages, view } from "./store";
 import { asking, confirmBox, notify } from "./ui";
 
 export const canUninstall = (a: App) => a.category === "store" || a.uninstall_string !== "";
 
 /** Backend failures are shown, never swallowed: a jump that silently does nothing looks like a hang. */
 export function report(e: unknown) {
-  notify(String(e));
+  notify(localMessage(String(e)));
 }
 
 export const jump = {
@@ -43,12 +43,9 @@ export const actionItems = computed<MenuItem[]>(() => {
       run: () => {
         const update = one && upgradeOf.get(one.id);
         if (!update) return;
-        upgradePackages([update])
-          .then(() => {
-            const failed = upgradeJob.failures;
-            if (failed.length) report(failed.map((f) => `${f.name}: ${f.message}`).join("\n"));
-          })
-          .catch(report);
+        // Progress and log are on that page.
+        view.value = "updates";
+        upgradePackages([update]).catch(report);
       },
     },
     {

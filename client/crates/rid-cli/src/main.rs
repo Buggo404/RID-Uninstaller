@@ -317,7 +317,11 @@ fn confirm(question: &str, opts: &Options) -> Result<(), Failure> {
 fn remove(app: &App, targets: &[Target], opts: &Options, out: &mut Map<String, Value>) -> Result<(), Failure> {
     let installed = inventory::list_full().apps;
     let others = scan::other_program_dirs(&[&app.id], &installed);
-    let report = ops::remove(&app.name, targets, &Roots::from_system(), &others, &[]).map_err(|e| e.to_string())?;
+    // Elevated, everything is recorded in the machine store; otherwise only what is the user's own can be
+    // removed (and is recorded in theirs), and the rest is reported as needing an administrator.
+    let roots = Roots::from_system();
+    let scope = if rid_core::elevation::is_elevated() { rid_core::paths::Scope::Machine } else { rid_core::paths::Scope::User };
+    let report = ops::remove_in(scope, &app.name, targets, &roots, &others, &[]).map_err(|e| e.to_string())?;
     for entry in &report.log {
         say!(opts.json, "  {} {}  ({})", if entry.ok { "ok    " } else { "FAILED" }, describe(&entry.target), entry.message);
     }
@@ -459,17 +463,19 @@ fn update_all() -> Result<(), Failure> {
     let cancel = AtomicBool::new(false);
     let mut failures = 0;
     for update in &found.updates {
-        let Some(command) = rid_core::updates::upgrade_command(update) else {
-            eprintln!("no upgrade command for {}", update.id);
-            failures += 1;
-            continue;
-        };
         print!("{:<40.40} ", update.name);
         let _ = io::stdout().flush();
-        match uninstall::run(&command, &cancel) {
-            Ok(outcome) if outcome.exit_code == 0 => println!("ok"),
-            Ok(outcome) => {
-                println!("failed (exit code {})", outcome.exit_code);
+        let mut last = String::new();
+        let outcome = rid_core::upgrade::run(update, &cancel, &mut |output| {
+            if let Some(line) = output.lines.last() {
+                last = line.clone();
+            }
+        });
+        match outcome {
+            Ok(done) if done.reboot => println!("ok (restart Windows to finish)"),
+            Ok(done) if done.ok => println!("ok"),
+            Ok(done) => {
+                println!("failed (exit code {}): {last}", done.exit_code);
                 failures += 1;
             }
             Err(e) => {
@@ -491,6 +497,9 @@ fn trace(command: &str, follow_msiexec: bool) -> Result<(), Failure> {
     })
     .map_err(|e| e.to_string())?;
     eprintln!("{} events, {} dropped", recording.events.len(), recording.dropped);
+    if recording.other_account > 0 {
+        eprintln!("{} registry keys were written to another account's settings and are not listed", recording.other_account);
+    }
     Ok(())
 }
 

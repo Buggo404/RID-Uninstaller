@@ -245,11 +245,7 @@ pub fn create(name: &str, exe: &str, arguments: &str, highest_privileges: bool) 
     if name.is_empty() || name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
         return Err(io::Error::other("not a valid task name"));
     }
-    let user = format!(
-        "{}\\{}",
-        std::env::var("USERDOMAIN").unwrap_or_default(),
-        std::env::var("USERNAME").map_err(io::Error::other)?
-    );
+    let user = crate::elevation::acting_account()?;
     let _com = Com::init();
     // SAFETY: as above.
     unsafe {

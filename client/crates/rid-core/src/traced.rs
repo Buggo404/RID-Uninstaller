@@ -124,10 +124,18 @@ pub fn reduce(events: &[Event]) -> Vec<Target> {
     reduce_with(events, |p| fs::symlink_metadata(p).is_ok(), key_exists, value_exists)
 }
 
+/// Recordings say what an elevated Rid may delete, so they live in the administrators-only store.
+/// Reading them needs no administrator; saving and forgetting does.
 fn dir() -> io::Result<PathBuf> {
-    let dir = paths::secure_dir()?.join("traces");
-    fs::create_dir_all(&dir)?;
+    let dir = paths::machine_store(elevation_needed())?.join("traces");
+    if elevation_needed() {
+        fs::create_dir_all(&dir)?;
+    }
     Ok(dir)
+}
+
+fn elevation_needed() -> bool {
+    crate::elevation::is_elevated()
 }
 
 /// Ids contain characters that are not valid in file names; the hex form is always safe.

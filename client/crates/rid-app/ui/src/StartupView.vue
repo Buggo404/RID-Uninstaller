@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { open } from "@tauri-apps/plugin-dialog";
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import { computed, nextTick, onMounted, reactive, ref, watch } from "vue";
 import { report } from "./actions";
 import { type StartupItem, api, iconUrl } from "./api";
 import { useColumns } from "./columns";
 import { t } from "./i18n";
 import { prefs } from "./prefs";
 import RSelect from "./RSelect.vue";
-import { filter, refreshStartup, startup, startupGroupOf } from "./store";
+import { filter, refreshStartup, spotlight, startup, startupGroupOf, startupKey } from "./store";
 import TableHead from "./TableHead.vue";
 import { asking, confirmBox, showMenu } from "./ui";
 
@@ -23,7 +23,24 @@ const cols = useColumns("startup", () => [
   { key: "company", label: t("st.colCompany"), width: 200 },
 ]);
 
-const keyOf = (i: StartupItem) => `${i.source}|${i.name}`;
+const keyOf = startupKey;
+const listEl = ref<HTMLElement>();
+const spotted = ref<string | null>(null);
+watch(
+  spotlight,
+  async (spot) => {
+    if (spot?.kind !== "startup") return;
+    spotlight.value = null;
+    selectedKey.value = spot.id;
+    await nextTick();
+    const row = listEl.value?.querySelector<HTMLElement>("tr[aria-selected='true']");
+    row?.scrollIntoView({ block: "center" });
+    listEl.value?.focus({ preventScroll: true });
+    spotted.value = spot.id;
+    setTimeout(() => spotted.value === spot.id && (spotted.value = null), 1600);
+  },
+  { immediate: true },
+);
 const hasIcon = (i: StartupItem) => i.exe !== "" && !brokenIcons.value.has(keyOf(i));
 /** Store tasks carry their app's logo in `exe`; only a real program has a folder to open. */
 const folderOf = (i: StartupItem) => (i.source === "store_app" ? "" : i.exe.replace(/\\[^\\]*$/, ""));
@@ -128,7 +145,7 @@ onMounted(reload);
 
 <template>
   <div class="body">
-    <section class="list" tabindex="0" @keydown="onKey">
+    <section ref="listEl" class="list" tabindex="0" @keydown="onKey">
       <table role="grid" :style="{ '--row-h': `${prefs.compact ? 30 : 40}px`, minWidth: `${cols.minWidth}px` }">
         <TableHead :cols="cols" />
         <tbody>
@@ -136,6 +153,7 @@ onMounted(reload);
             v-for="i in rows"
             :key="keyOf(i)"
             :aria-selected="keyOf(i) === selectedKey"
+            :class="{ spot: spotted === keyOf(i) }"
             @click="selectedKey = keyOf(i)"
             @contextmenu.prevent.stop="openContext(i, $event)"
           >

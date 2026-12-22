@@ -1,0 +1,93 @@
+/** The preferences' shape and defaults, and reading them from the file of any version. No imports: tested on its own. */
+
+export type SortKey = "name" | "size" | "date" | "publisher" | "version";
+
+export const defaults = {
+  lang: "auto" as "auto" | "en" | "zh" | "pt" | "es" | "ru",
+  theme: "auto" as "auto" | "light" | "dark",
+  compact: false,
+  /** Per table: the user's column order and the widths they dragged columns to. */
+  tables: {} as Record<string, { order: string[]; widths: Record<string, number> }>,
+  /** Whether the navigation sidebar is expanded, and whether the details panel is shown. */
+  sidebar: true,
+  details: true,
+  mark32: true,
+  confirmUninstall: true,
+  quietUninstall: false,
+  /** RID itself: look for a newer version at start. */
+  checkUpdates: true,
+  /** A newer version found at start is installed without asking. */
+  autoUpdate: false,
+  /** Other software: ask the package managers for newer versions at start, for the badges in the list. */
+  checkAppUpdates: false,
+  /** Leftovers are deleted for good instead of waiting in quarantine. */
+  permanentDelete: false,
+  /** How long removed items stay restorable. */
+  quarantine: "30" as "7" | "30" | "90" | "never",
+  /** Where downloads are kept, in a folder of RID's own inside this one; empty: beside RID's records. */
+  downloadFolder: "",
+  /** How long downloads are kept. Copies are saved because the user asked, so they stay unless told otherwise. */
+  downloadKeep: "never" as "7" | "30" | "90" | "never",
+  columns: { size: true, date: true, publisher: false, version: false, update: false, traced: true },
+  showUpdates: true,
+  updates: "collapsed" as "collapsed" | "expanded" | "always",
+  highlightRecent: true,
+  recentInToolbar: true,
+  /** Clicking the search box, or typing into the window, searches every page instead of the current one. */
+  globalSearch: false,
+  wizard: "ask" as "ask" | "auto" | "off",
+  sort: { key: "name" as SortKey, desc: false },
+  /**
+   * The model provider of the user's own; switched on and complete, it takes the AI questions away from
+   * the project's server. The key is not here: it is kept in Windows Credential Manager.
+   */
+  ai: { enabled: false, baseUrl: "", model: "" },
+};
+
+export type Prefs = typeof defaults;
+
+/** Values a setting may take; anything else in the file falls back to the default. */
+const choices: Partial<Record<keyof Prefs, readonly string[]>> = {
+  lang: ["auto", "en", "zh", "pt", "es", "ru"],
+  theme: ["auto", "light", "dark"],
+  quarantine: ["7", "30", "90", "never"],
+  downloadKeep: ["7", "30", "90", "never"],
+  updates: ["collapsed", "expanded", "always"],
+  wizard: ["ask", "auto", "off"],
+};
+
+/** Keeps the fields of `saved` that have the default's type, one level down, and the default for the rest. */
+function merge<T extends object>(def: T, saved: unknown): T {
+  if (!saved || typeof saved !== "object" || Array.isArray(saved)) return structuredClone(def);
+  const out = structuredClone(def) as Record<string, unknown>;
+  const src = saved as Record<string, unknown>;
+  const free = Object.keys(def).length === 0; // A map such as `tables`: every key is the user's.
+  for (const key of free ? Object.keys(src) : Object.keys(def)) {
+    const value = src[key];
+    const want = (def as Record<string, unknown>)[key];
+    if (value === undefined) continue;
+    if (free) out[key] = value;
+    else if (typeof value === typeof want && Array.isArray(value) === Array.isArray(want)) out[key] = value;
+  }
+  return out as T;
+}
+
+/** The preferences from the file of any earlier version: unknown keys are dropped, wrong ones get their default. */
+export function migrate(saved: Record<string, unknown> | null): Prefs {
+  const out = structuredClone(defaults);
+  if (!saved) return out;
+  for (const key of Object.keys(defaults) as (keyof Prefs)[]) {
+    const value = saved[key];
+    const def = defaults[key];
+    if (value === undefined || typeof value !== typeof def) continue;
+    if (typeof def === "object") (out as Record<string, unknown>)[key] = merge(def, value);
+    else if (choices[key] && !choices[key]!.includes(value as string)) continue;
+    else (out as Record<string, unknown>)[key] = value;
+  }
+  // 0.2 and earlier had no switch: a provider was in use as soon as anything was filled in.
+  const ai = saved.ai as Record<string, unknown> | undefined;
+  if (ai && typeof ai === "object" && typeof ai.enabled !== "boolean") {
+    out.ai.enabled = Boolean(String(ai.baseUrl ?? "").trim() || String(ai.model ?? "").trim());
+  }
+  return out;
+}

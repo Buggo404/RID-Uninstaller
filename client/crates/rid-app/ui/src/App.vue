@@ -5,7 +5,9 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from "vue";
 import { actionItems, jump, report } from "./actions";
 import AiDialog from "./AiDialog.vue";
-import { type LaunchRequest, api, formatSize, targetText } from "./api";
+import DropDialog from "./DropDialog.vue";
+import { type App, type LaunchRequest, api, formatSize, targetText } from "./api";
+import GlobalSearch from "./GlobalSearch.vue";
 import HistoryDialog from "./HistoryDialog.vue";
 import { type MsgKey, lang, locales, t } from "./i18n";
 import LeftoversView from "./LeftoversView.vue";
@@ -18,10 +20,12 @@ import {
   type ListCategory,
   type StartupGroup,
   category,
+  dropped,
   filter,
   inv,
   job,
   leftovers,
+  locate,
   orphanCategories,
   orphanTotalKb,
   recentCount,
@@ -30,22 +34,25 @@ import {
   refreshStartup,
   refreshUpdates,
   rows,
-  selected,
   sizing,
   start,
   startup,
   totalKb,
   tracedView,
   tracing,
+  upgradeJob,
   upgrades,
   view,
 } from "./store";
+import { checkOwnUpdate, downloadOwnUpdate, installOwnUpdate, own } from "./selfUpdate";
 import StartupView from "./StartupView.vue";
 import TraceDialog from "./TraceDialog.vue";
+import UpdateDialog from "./UpdateDialog.vue";
 import UpdatesView from "./UpdatesView.vue";
 import { asking, confirmBox, menu, notify, prompt, showMenu } from "./ui";
 import logo from "../../icons/128x128.png";
 import UninstallerView from "./UninstallerView.vue";
+import { finished as finishedTask } from "./upgradeTasks";
 import Wizard from "./Wizard.vue";
 
 const win = getCurrentWindow();
@@ -83,6 +90,29 @@ function onContext(e: MouseEvent) {
 }
 const openMenu = ref(false);
 const searchInput = ref<HTMLInputElement>();
+const globalSearch = ref<InstanceType<typeof GlobalSearch>>();
+/** Where the search box searches: everywhere when the preference says so, until the user picks this page. */
+const scope = ref<"global" | "page">(prefs.globalSearch ? "global" : "page");
+watch(
+  () => prefs.globalSearch,
+  (on) => (scope.value = on ? "global" : "page"),
+);
+function openGlobal() {
+  menu.value = null;
+  openMenu.value = false;
+  globalSearch.value?.open();
+}
+/** From the global search back to this page's filter, with what was typed. */
+function searchPage(query: string) {
+  scope.value = "page";
+  filter.value = query;
+  searchInput.value?.focus();
+}
+function onSearchPointer(e: PointerEvent) {
+  if (scope.value !== "global") return;
+  e.preventDefault();
+  openGlobal();
+}
 const showPrefs = ref(false);
 const showHistory = ref(false);
 const about = ref<HTMLDialogElement>();
@@ -173,7 +203,7 @@ const menus = computed<{ label: string; items: MenuItem[] }[]>(() => [
       },
       { sep: true },
       { label: t("tools.history"), run: () => (showHistory.value = true) },
-      { label: t("tools.prefs"), key: "F9", run: () => (showPrefs.value = true) },
+      { label: t("tools.prefs"), run: () => (showPrefs.value = true) },
     ],
   },
   {
@@ -186,35 +216,26 @@ const menus = computed<{ label: string; items: MenuItem[] }[]>(() => [
 ]);
 
 const version = ref("");
-const update = ref<Awaited<ReturnType<typeof api.checkUpdate>>>(null);
-
-const updating = ref(false);
-
-async function installUpdate() {
-  if (updating.value) return;
-  updating.value = true;
-  await api.installUpdate().catch(report);
-  updating.value = false;
-}
-
-async function openUpdate() {
-  const found = update.value;
-  if (found && (await confirmBox(t(found.portable ? "upd.portable" : "upd.found", found.version, found.notes).replace(/\n{3,}/, "\n\n")))) installUpdate();
-}
-
 /** `manual`: the user asked, so every outcome is reported; the check at start stays silent unless there is news. */
 async function checkUpdate(manual: boolean) {
   try {
-    update.value = await api.checkUpdate();
+    await checkOwnUpdate();
   } catch (e) {
     if (manual) report(e);
     return;
   }
-  // The portable edition only opens the download page, which must not happen unasked at every start.
-  if (!manual) return void (update.value && !update.value.portable && prefs.autoUpdate && installUpdate());
-  if (update.value) openUpdate();
-  else notify(t("upd.latest", version.value));
+  const found = own.release;
+  if (manual) return void (found ? (own.open = true) : notify(t("upd.latest", version.value)));
+  if (!found || found.manual || found.failed || !prefs.autoUpdate) return;
+  // The window closes for the installation, so not while something is being done in it.
+  if ((await downloadOwnUpdate()) && !occupied()) await installOwnUpdate();
 }
+
+const ownUpdateText = computed(() => {
+  if (!own.release) return "";
+  if (own.phase === "downloading") return own.meter.progress ? t("upd.navDownload", Math.floor((own.meter.progress.done * 100) / own.meter.progress.total)) : t("upd.busy");
+  return own.phase === "installing" ? t("upd.busy") : own.phase === "ready" ? t("upd.navReady", own.release.version) : t("upd.nav", own.release.version);
+});
 
 const counts = computed(() => Object.fromEntries(categories.map((c) => [c.id, inv.value.apps.filter((a) => a.category === c.id).length])));
 const moreItems = computed<MenuItem[]>(() => menus.value.map((m) => ({ label: m.label, children: m.items, disabled: !m.items.length })));
@@ -236,7 +257,7 @@ function show(c: ListCategory) {
 
 const refreshing = ref(false);
 const busy = computed(
-  () => refreshing.value || (view.value === "updates" && upgrades.loading) || (view.value === "leftovers" && leftovers.scanning),
+  () => refreshing.value || (view.value === "updates" && (upgrades.loading || upgradeJob.running)) || (view.value === "leftovers" && leftovers.scanning),
 );
 async function reload() {
   if (busy.value) return;
@@ -255,14 +276,36 @@ async function reload() {
   }
 }
 /** Labels are hidden while the sidebar is collapsed; they are offered as tooltips instead. */
-const tip = (label: string) => (prefs.sidebar ? undefined : label);
+/** In a narrow window the sidebar is a strip of icons whatever is preferred: open, it would leave no room for the
+ *  list, nor for the window's own buttons. */
+const narrowQuery = matchMedia("(max-width: 760px)");
+const narrow = ref(narrowQuery.matches);
+narrowQuery.addEventListener("change", (e) => (narrow.value = e.matches));
+const sidebarOpen = computed(() => prefs.sidebar && !narrow.value);
+const tip = (label: string) => (sidebarOpen.value ? undefined : label);
 const recentLabel = computed(() => t("cat.recent", "").replace(/\s*[(（].*$/, ""));
 const startupGroups: StartupGroup[] = ["all", "registry", "folder", "tasks", "store"];
 watch(view, () => (filter.value = ""));
 
 function finished(changed: boolean) {
   job.value = null;
-  if (changed) reload();
+  if (!changed) return;
+  // A program that is gone took its startup entries with it and may have left something behind.
+  // What was never read is not read now.
+  refresh().catch(report);
+  if (startup.loaded) refreshStartup().catch(console.error);
+  if (leftovers.scanned) refreshOrphans().catch(console.error);
+}
+
+/** Something is being worked on or asked: what comes from outside must not take its place. */
+const occupied = () => !!document.querySelector("dialog[open]") || !!job.value || !!dropped.value || upgradeJob.running;
+const dragging = ref(false);
+
+function startDropped(apps: App[]) {
+  const fromShell = dropped.value?.shell;
+  dropped.value = null;
+  if (fromShell && apps.length === 1) locate("app", apps[0].id);
+  job.value = { mode: "uninstall", apps, itemized: true };
 }
 
 async function exportHtml() {
@@ -307,8 +350,8 @@ function onKey(e: KeyboardEvent) {
     e.preventDefault();
     run();
   };
+  if (ctrl && e.key.toLowerCase() === "k") return act(openGlobal);
   if (e.key === "F5") return act(reload);
-  if (e.key === "F9") return act(() => (showPrefs.value = true));
   if (e.key === "F1") return act(() => about.value?.showModal());
   if (e.ctrlKey && e.key === "Tab") return act(() => (view.value = view.value === "uninstaller" ? "startup" : "uninstaller"));
   if (ctrl && e.key.toLowerCase() === "s") return act(exportHtml);
@@ -324,7 +367,10 @@ function onKey(e: KeyboardEvent) {
   if (ctrl && view.value === "uninstaller" && e.key.toLowerCase() === "w") return act(jump.website);
   if (typing) return;
   // Typing anywhere starts a search; the focused input receives this same keystroke.
-  if (e.key.length === 1 && e.key !== " " && !e.ctrlKey && !e.altKey && !e.metaKey) return searchInput.value?.focus();
+  if (e.key.length === 1 && e.key !== " " && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    // The global search's field takes focus before the key lands, so it receives this keystroke.
+    return scope.value === "global" ? openGlobal() : searchInput.value?.focus();
+  }
   if (view.value !== "uninstaller") return;
   if (e.key === "Enter") return act(() => start("uninstall"));
   if (e.key === "Delete" && e.shiftKey) return act(() => start("force"));
@@ -333,38 +379,64 @@ function onKey(e: KeyboardEvent) {
 /** Acts on what Explorer's context menu (or a command line) asked for, once the list is loaded. */
 function handleLaunch(request: LaunchRequest | null) {
   if (!request) return;
+  if (occupied()) return void notify(t("launch.busy"));
   if (request.kind === "startup") view.value = "startup";
   else if (request.kind === "store_apps") category.value = "store";
   else if (request.kind === "trace") tracing.value = { path: request.path };
-  else {
-    const app = inv.value.apps.find((a) => a.id === request.app_id);
-    if (!app) return report(t("launch.noProgram", request.shortcut));
-    category.value = app.category;
-    selected.clear();
-    selected.add(app.id);
-    job.value = { mode: "uninstall", apps: [app], ask: true };
-  }
+  else dropped.value = { paths: [request.shortcut], shell: true };
 }
 
 onMounted(() => {
   addEventListener("keydown", onKey);
   addEventListener("contextmenu", onContext);
   addEventListener("blur", () => (menu.value = null));
-  refresh().then(api.launchRequest).then(handleLaunch).catch(report);
+  refresh()
+    .then(() => {
+      // Other software is only asked at start when the user wants it: package managers can be slow and go online.
+      if (prefs.checkAppUpdates) refreshUpdates().catch(console.error);
+      return api.launchRequest();
+    })
+    .then(handleLaunch)
+    .catch(report);
   // Rid started again while this window is open: the request comes here instead.
   void listen<LaunchRequest>("launch", (e) => handleLaunch(e.payload));
+  void win.onDragDropEvent(({ payload }) => {
+    if (payload.type === "over") return;
+    dragging.value = payload.type === "enter" && !occupied();
+    if (payload.type !== "drop" || !payload.paths.length || occupied()) return;
+    menu.value = null;
+    openMenu.value = false;
+    dropped.value = { paths: payload.paths };
+  });
+  // The window was asked to close while something changes the system.
+  let asked = false;
+  void listen("close-busy", async () => {
+    if (asked) return;
+    asked = true;
+    if (await confirmBox(t("close.busy"))) api.quitAnyway().catch(report);
+    asked = false;
+  });
   const sized = () => win.isMaximized().then((is) => (maximized.value = is), console.error);
   void win.onResized(sized);
   sized();
   api.appVersion().then((v) => (version.value = v), console.error);
-  if (prefs.checkUpdates) checkUpdate(false);
+  // First of all the outcome of the last update: it also says that this version works.
+  api
+    .updateOutcome()
+    .then((outcome) => {
+      if (!outcome) return;
+      if (outcome[0] === "updated") own.updated = outcome[1];
+      else notify(t(outcome[0] === "rolled_back" ? "upd.rolledBack" : "upd.notInstalled", outcome[1]));
+    })
+    .catch(console.error)
+    .finally(() => prefs.checkUpdates && checkUpdate(false));
 });
 onUnmounted(() => removeEventListener("keydown", onKey));
 </script>
 
 <template>
   <div class="app" @click="(openMenu = false), (menu = null)">
-    <nav class="sidebar" :class="{ collapsed: !prefs.sidebar }">
+    <nav class="sidebar" :class="{ collapsed: !sidebarOpen }">
       <div class="brand" data-tauri-drag-region>
         <!-- The mark opens the menu too: it is all that is left of this row when the sidebar is collapsed. -->
         <button type="button" class="brand-mark" aria-haspopup="menu" :aria-expanded="openMenu" :aria-label="t('nav.menu')" :title="t('nav.menu')" @click.stop="openMenu = !openMenu">
@@ -417,7 +489,7 @@ onUnmounted(() => removeEventListener("keydown", onKey));
       >
         <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="glyphs.updates" /></svg>
         <span class="nav-text">{{ t("nav.updates") }}</span>
-        <span class="count">{{ upgrades.items.length || "" }}</span>
+        <span class="count">{{ upgradeJob.running ? `${upgradeJob.tasks.filter(finishedTask).length}/${upgradeJob.tasks.length}` : upgrades.items.length || "" }}</span>
       </button>
       <button type="button" class="nav" :class="{ active: view === 'startup' }" :title="tip(t('tb.startup'))" @click="view = 'startup'">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="glyphs.startup" /></svg>
@@ -438,10 +510,14 @@ onUnmounted(() => removeEventListener("keydown", onKey));
       </button>
 
       <span class="spacer"></span>
-      <button v-if="update" type="button" class="nav" :disabled="updating" :title="tip(t('upd.nav', update.version))" @click="openUpdate">
+      <button v-if="own.release" type="button" class="nav" :title="tip(ownUpdateText)" @click="own.open = true">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="glyphs.trace" /></svg>
-        <span class="nav-text">{{ updating ? t("upd.busy") : t("upd.nav", update.version) }}</span>
+        <span class="nav-text">{{ ownUpdateText }}</span>
         <span class="count"><i class="status-dot running"></i></span>
+      </button>
+      <button v-else-if="own.updated" type="button" class="nav" :title="tip(t('upd.navUpdated', own.updated))" @click="(own.updated = ''), api.openUrl(api.downloadsUrl).catch(report)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+        <span class="nav-text">{{ t("upd.navUpdated", own.updated) }}</span>
       </button>
       <div class="nav-pair">
         <button type="button" class="nav" :title="tip('GitHub')" @click="api.openUrl(api.repoUrl).catch(report)">
@@ -456,13 +532,13 @@ onUnmounted(() => removeEventListener("keydown", onKey));
       <button type="button" class="nav" :title="tip(t('tb.prefs'))" @click="showPrefs = true">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="glyphs.prefs" /></svg>
         <span class="nav-text">{{ t("tb.prefs") }}</span>
-        <kbd class="count">F9</kbd>
       </button>
     </nav>
 
     <div class="main">
       <header class="header" data-tauri-drag-region>
         <button
+          v-if="!narrow"
           type="button"
           class="icon-btn"
           :aria-expanded="prefs.sidebar"
@@ -486,9 +562,13 @@ onUnmounted(() => removeEventListener("keydown", onKey));
             autocomplete="off"
             spellcheck="false"
             :aria-label="t('panel.search')"
-            :placeholder="t('panel.searchTip')"
+            :placeholder="scope === 'global' ? t('gs.placeholderAll') : t('panel.searchTip')"
+            @pointerdown="onSearchPointer"
           />
         </div>
+        <button type="button" class="icon-btn" :title="t('gs.open')" :aria-label="t('gs.title')" aria-keyshortcuts="Control+K" @click="openGlobal">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13z M20 20l-4.8-4.8 M3 21h6 M15 21h6" /></svg>
+        </button>
         <button v-if="view === 'startup'" type="button" class="icon-btn" :title="t('st.add')" :aria-label="t('st.add')" @click="startup.adding = true">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
         </button>
@@ -549,7 +629,9 @@ onUnmounted(() => removeEventListener("keydown", onKey));
       </footer>
     </div>
 
+    <UpdateDialog v-if="own.open && own.release" @close="own.open = false" />
     <PrefsDialog v-if="showPrefs" @close="showPrefs = false" />
+    <GlobalSearch ref="globalSearch" @page="searchPage" />
 
     <dialog ref="about" class="dialog prompt" aria-labelledby="about-title">
       <h2 id="about-title">Rid Uninstaller {{ version }}</h2>
@@ -561,7 +643,12 @@ onUnmounted(() => removeEventListener("keydown", onKey));
     </dialog>
 
     <!-- Keyed so that a new job always starts a fresh wizard. -->
-    <Wizard v-if="job" :key="job.apps[0].id + job.mode" :mode="job.mode" :apps="job.apps" :ask="job.ask" @close="finished" />
+    <Wizard v-if="job" :key="job.apps[0].id + job.mode" :mode="job.mode" :apps="job.apps" :itemized="job.itemized" @close="finished" />
+    <DropDialog v-if="dropped" :paths="dropped.paths" @start="startDropped" @close="dropped = null" />
+    <div v-if="dragging" class="drop-hint" role="status">
+      <p>{{ t("drop.hint") }}</p>
+      <p class="note">{{ t("drop.safe") }}</p>
+    </div>
     <HistoryDialog v-if="showHistory" @close="(showHistory = false), finished($event)" />
     <TraceDialog v-if="tracing" :append-to="tracing.appendTo" :initial-path="tracing.path" @close="(tracing = null), finished($event)" />
 

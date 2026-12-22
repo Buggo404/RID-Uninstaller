@@ -1,6 +1,4 @@
-use std::cell::RefCell;
 use std::fs;
-use std::path::PathBuf;
 
 use winreg::RegKey;
 use winreg::enums::HKEY_CURRENT_USER;
@@ -10,13 +8,14 @@ use crate::testutil::Sandbox;
 use crate::{orphans, startup};
 
 thread_local! {
-    /// Redirects quarantine storage into the test's sandbox (each test runs on its own thread).
-    pub(super) static BASE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+    /// The sandbox's folders, for the checks `restore` makes (each test runs on its own thread).
+    pub(super) static ROOTS: std::cell::RefCell<Option<Roots>> = const { std::cell::RefCell::new(None) };
 }
 
 fn sandbox(name: &str) -> Sandbox {
     let s = Sandbox::new(name);
-    BASE.with(|b| *b.borrow_mut() = Some(s.0.join("quarantine")));
+    paths::TEST_STORE.with(|b| *b.borrow_mut() = Some(s.0.join("quarantine")));
+    ROOTS.with(|r| *r.borrow_mut() = Some(s.roots()));
     s
 }
 
@@ -70,7 +69,7 @@ fn restore_never_overwrites_what_is_there_now() {
 
     purge(&id).unwrap();
     assert!(list().is_empty());
-    assert!(!s.0.join(r"quarantine\payload").exists());
+    assert!(!s.0.join(r"quarantine\payload").join(&id).exists());
 }
 
 /// The UI only proposes; a request for a protected folder is refused when it is carried out.
@@ -184,4 +183,96 @@ fn purging_a_batch_with_a_file_in_use_leaves_nothing_behind_in_quarantine() {
     let stored = std::path::Path::new(&at_restart[0]);
     assert!(stored.exists(), "the file in use waits for the restart");
     assert!(!stored.parent().unwrap().parent().unwrap().join("readme.txt").exists(), "everything else is deleted now");
+}
+
+#[test]
+fn user_scope_records_the_profile_and_refuses_the_rest() {
+    let s = sandbox("user-scope");
+    let roots = s.roots();
+    let mine = s.file(r"Profile\Roaming\Vendor\Mine\a.txt");
+    let machine = s.file(r"PF\Vendor\App\b.txt");
+    let targets = [dir(mine.parent().unwrap()), dir(machine.parent().unwrap()), Target::RegKey { key: r"HKLM\SOFTWARE\RidNoSuchKey".into() }];
+    assert_eq!(scope_of(&targets[0], &roots), Scope::User);
+    assert_eq!(scope_of(&targets[1], &roots), Scope::Machine);
+    assert_eq!(scope_of(&Target::RegKey { key: r"HKCU\Software\X".into() }, &roots), Scope::User);
+    assert_eq!(scope_of(&Target::Service { name: "x".into() }, &roots), Scope::Machine);
+
+    let report = remove_in(Scope::User, "Mine", &targets, &roots, &[], &[]).unwrap();
+    assert!(report.log[0].ok && !report.log[1].ok && !report.log[2].ok, "{:?}", report.log);
+    assert!(machine.exists(), "outside the profile: left for the administrator");
+    let id = report.batch.unwrap();
+    assert!(id.starts_with('u'));
+    let listed = list();
+    assert_eq!((listed.len(), listed[0].store), (1, Store::User));
+    assert_eq!(restore(&id).unwrap(), Vec::<String>::new());
+    assert!(mine.exists());
+}
+
+#[test]
+fn a_user_record_cannot_restore_outside_the_profile() {
+    let s = sandbox("user-tamper");
+    let roots = s.roots();
+    let mine = s.file(r"Profile\Local\Vendor\Mine\a.txt");
+    let id = remove_in(Scope::User, "Mine", &[dir(mine.parent().unwrap())], &roots, &[], &[]).unwrap().batch.unwrap();
+    // Someone with access to the user's store points the record elsewhere.
+    let file = s.0.join(r"quarantine\user\quarantine").join(&id).join("manifest.json");
+    let text = fs::read_to_string(&file).unwrap();
+    let elsewhere = s.0.join(r"PF\Planted").to_string_lossy().replace('\\', "\\\\");
+    let original = mine.parent().unwrap().to_string_lossy().replace('\\', "\\\\");
+    fs::write(&file, text.replace(&original, &elsewhere)).unwrap();
+    let problems = restore(&id).unwrap();
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(!s.0.join(r"PF\Planted").exists());
+}
+
+#[test]
+fn merged_reports_keep_the_order_of_the_targets() {
+    let t = |p: &str| Target::File { path: p.into() };
+    let entry = |p: &str| LogEntry { target: t(p), ok: true, message: String::new() };
+    let user = Report { batch: Some("u1".into()), log: vec![entry("a"), entry("c")], pending_reboot: vec![] };
+    let machine = Report { batch: Some("2".into()), log: vec![entry("b")], pending_reboot: vec!["x".into()] };
+    let (merged, batches) = merge_reports(&[t("a"), t("b"), t("c")], Some(user), Some(machine));
+    let order: Vec<_> = merged.log.iter().map(|e| e.target.clone()).collect();
+    assert_eq!(order, vec![t("a"), t("b"), t("c")]);
+    assert_eq!(batches, vec!["u1".to_string(), "2".to_string()]);
+    assert_eq!(merged.pending_reboot, vec!["x".to_string()]);
+}
+
+#[test]
+fn store_ids() {
+    assert_eq!(Store::of("u123-4"), Some(Store::User));
+    assert_eq!(Store::of("123-4"), Some(Store::Machine));
+    assert_eq!(Store::of("l123-4"), Some(Store::Legacy));
+    for bad in ["", "u", "x12", "u..", "1/2", "l"] {
+        assert_eq!(Store::of(bad), None, "{bad}");
+    }
+}
+
+/// The batch's own folder counts, not only what is in it: `purge` deletes by that folder.
+#[test]
+fn a_batch_reaches_its_own_quarantine_folder_and_no_other() {
+    let own = |p: &str| machine_payload(p, "1797902411-1696");
+    assert!(own(r"c:\ridquarantine\1797902411-1696"));
+    assert!(own(r"d:\ridquarantine\1797902411-1696\0\thing"));
+    for other in [r"c:\ridquarantine", r"c:\ridquarantine\1-1", r"c:\windows\1797902411-1696", r"c:\x\ridquarantine\1797902411-1696"] {
+        assert!(!own(other), "{other}");
+    }
+}
+
+#[test]
+fn a_record_cannot_purge_another_batch() {
+    let s = sandbox("purgeother");
+    let roots = s.roots();
+    let (a, b) = (s.file(r"Apps\A\a.txt"), s.file(r"Apps\B\b.txt"));
+    let first = remove("A", &[dir(a.parent().unwrap())], &roots, &[], &[]).unwrap().batch.unwrap();
+    // Ids are made of the time and the process; this one needs to be another.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let second = remove("B", &[dir(b.parent().unwrap())], &roots, &[], &[]).unwrap().batch.unwrap();
+    assert_ne!(first, second);
+    let file = |id: &str| batches_dir(Store::Machine).unwrap().join(id).join("manifest.json");
+    fs::copy(file(&second), file(&first)).unwrap();
+
+    purge(&first).unwrap();
+    assert_eq!(restore(&second).unwrap(), Vec::<String>::new());
+    assert!(b.exists());
 }

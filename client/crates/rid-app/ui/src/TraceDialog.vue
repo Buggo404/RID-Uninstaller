@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { nextTick, onMounted, ref } from "vue";
 import { report } from "./actions";
-import { type App, type InstallerInfo, type TraceEvent, type TraceResult, api, targetText } from "./api";
+import { type App, type InstallerInfo, type TraceEvent, type TraceResult, api, localMessage, targetText } from "./api";
 import { type MsgKey, t } from "./i18n";
 
 const props = defineProps<{ appendTo?: App; initialPath?: string }>();
@@ -92,7 +92,7 @@ const revert = () =>
   guarded(async () => {
     const r = await api.traceRevert();
     const failed = r.log.filter((l) => !l.ok);
-    if (failed.length) report(failed.map((f) => `${targetText(f.target)}: ${f.message}`).join("\n"));
+    if (failed.length) report(failed.map((f) => `${targetText(f.target)}: ${localMessage(f.message)}`).join("\n"));
     close();
   });
 
@@ -141,13 +141,14 @@ onMounted(() => {
         <div v-for="(entry, i) in log" :key="i">{{ entry }}</div>
       </div>
       <div class="dialog-buttons">
-        <button type="button" class="btn" @click="api.uninstallCancel()">{{ t("tr.stop") }}</button>
+        <button type="button" class="btn" @click="api.cancelTask('trace')">{{ t("tr.stop") }}</button>
       </div>
     </template>
 
     <template v-else-if="result">
       <p role="status">{{ t("tr.finished", result.items.length) }}</p>
       <div v-if="result.dropped" class="notice" role="alert">{{ t("tr.dropped", result.dropped) }}</div>
+      <div v-if="result.other_account" class="notice" role="status">{{ t("tr.otherAccount", result.other_account) }}</div>
       <p v-if="!result.items.length">{{ t("tr.nothing") }}</p>
       <template v-else-if="!appendTo">
         <p v-if="result.new_apps.length === 1">{{ t("tr.oneEntry", result.new_apps[0].name) }}</p>
