@@ -12,7 +12,7 @@ use rid_core::safety::Roots;
 use rid_core::scan::{self, Leftover, Target};
 use rid_core::paths::Scope;
 use rid_core::worker::{self, Job};
-use rid_core::{ai, elevation, facts, icons, installer, orphans, paths, rules, secrets, shell, startup, traced, uninstall, updates};
+use rid_core::{ai, elevation, facts, icons, installer, orphans, owner, paths, rules, secrets, shell, startup, traced, uninstall, updates};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{Emitter, Manager};
@@ -30,6 +30,9 @@ struct AppState {
     /// The list as last shown. Removal works from this snapshot, because a program that has
     /// just been uninstalled is no longer in the registry but its leftovers still need its details.
     apps: Mutex<Vec<App>>,
+    /// Programs an earlier list had and the current one does not: a list read while a removal is
+    /// still being worked on must not take away the details it works from.
+    gone: Mutex<Vec<App>>,
     cancel: AtomicBool,
     /// Administrator work: in this process when it is elevated, otherwise in a helper started through UAC.
     elevated: worker::Elevated,
@@ -44,8 +47,9 @@ type State<'a> = tauri::State<'a, AppState>;
 fn known(state: &AppState, ids: &[String]) -> CmdResult<Vec<App>> {
     let found: CmdResult<Vec<App>> = {
         let apps = state.apps.lock().map_err(err)?;
+        let gone = state.gone.lock().map_err(err)?;
         ids.iter()
-            .map(|id| apps.iter().find(|a| &a.id == id).cloned().ok_or_else(|| format!("unknown program: {id}")))
+            .map(|id| apps.iter().chain(gone.iter()).find(|a| &a.id == id).cloned().ok_or_else(|| format!("unknown program: {id}")))
             .collect()
     };
     // The list is shown before Windows Installer's locations are known; work on a program needs them.
@@ -72,7 +76,11 @@ fn list_apps(state: State) -> CmdResult<Inventory> {
         }
     }
     inv.apps.sort_by_cached_key(|a| a.name.to_lowercase());
-    *state.apps.lock().map_err(err)? = inv.apps.clone();
+    let mut apps = state.apps.lock().map_err(err)?;
+    let before = std::mem::replace(&mut *apps, inv.apps.clone());
+    let mut gone = state.gone.lock().map_err(err)?;
+    gone.retain(|g| !before.iter().any(|b| b.id == g.id));
+    gone.extend(before.into_iter().filter(|b| !inv.apps.iter().any(|a| a.id == b.id)));
     Ok(inv)
 }
 
@@ -177,8 +185,8 @@ fn trace_forget(state: State, id: String) -> CmdResult {
 enum Launch {
     /// `--trace <setup file>`
     Trace { path: String },
-    /// `--uninstall-shortcut <file.lnk>`: the program found for it, if any.
-    Uninstall { app_id: Option<String>, shortcut: String },
+    /// `--uninstall-shortcut <file.lnk>`: the window finds the program, as for something dropped on it.
+    Uninstall { shortcut: String },
     /// `--startup`
     Startup,
     /// `--store-apps`
@@ -187,23 +195,28 @@ enum Launch {
 
 /// What this process was started for.
 #[tauri::command(async)]
-fn launch_request(state: State) -> CmdResult<Option<Launch>> {
-    launch(&std::env::args().skip(1).collect::<Vec<_>>(), &state)
+fn launch_request() -> Option<Launch> {
+    launch(&std::env::args().skip(1).collect::<Vec<_>>())
 }
 
 /// What a command line asks for (Explorer's context menu starts Rid this way).
-fn launch(args: &[String], state: &AppState) -> CmdResult<Option<Launch>> {
-    Ok(match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+fn launch(args: &[String]) -> Option<Launch> {
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["--trace", path] => Some(Launch::Trace { path: path.into() }),
-        ["--uninstall-shortcut", shortcut] => {
-            let apps = state.apps.lock().map_err(err)?;
-            let owner = scan::owner_of_shortcut(Path::new(shortcut), &apps, &Roots::from_system());
-            Some(Launch::Uninstall { app_id: owner.map(|a| a.id.clone()), shortcut: shortcut.into() })
-        }
+        ["--uninstall-shortcut", shortcut] => Some(Launch::Uninstall { shortcut: shortcut.into() }),
         ["--startup"] => Some(Launch::Startup),
         ["--store-apps"] => Some(Launch::StoreApps),
         _ => None,
-    })
+    }
+}
+
+/// Which installed program each of `paths` belongs to. The paths are only looked at.
+#[tauri::command(async)]
+fn identify(state: State, paths: Vec<String>) -> CmdResult<Vec<owner::Identified>> {
+    let mut apps = state.apps.lock().map_err(err)?.clone();
+    inventory::complete(&mut apps);
+    let roots = Roots::from_system();
+    Ok(paths.iter().map(|path| owner::identify(Path::new(path), &apps, &roots)).collect())
 }
 
 #[tauri::command]
@@ -903,7 +916,7 @@ fn main() {
                 let _ = window.unminimize();
                 let _ = window.set_focus();
             }
-            if let Ok(Some(request)) = launch(args.get(1..).unwrap_or_default(), &app.state::<AppState>()) {
+            if let Some(request) = launch(args.get(1..).unwrap_or_default()) {
                 let _ = app.emit("launch", request);
             }
         }));
@@ -943,6 +956,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             list_apps,
             msi_locations,
+            identify,
             dir_sizes,
             open_folder,
             open_url,

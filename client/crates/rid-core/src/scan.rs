@@ -93,7 +93,7 @@ pub(crate) fn leftover(target: Target, evidence: Evidence, certain: bool) -> Lef
     Leftover { target, evidence, certain: certain && documents == 0, size_kb: bytes.div_ceil(1024), documents }
 }
 
-fn uninstaller_dir(app: &App) -> Option<PathBuf> {
+pub(crate) fn uninstaller_dir(app: &App) -> Option<PathBuf> {
     if app.is_msi {
         return None; // MsiExec.exe lives in System32
     }
@@ -210,17 +210,6 @@ pub fn covered_by(inner: &Target, outer: &Target) -> bool {
         }
         _ => inner == outer,
     }
-}
-
-/// The installed program a shortcut belongs to: the one whose folder holds the shortcut's
-/// target, or, for a Windows Installer shortcut, the product it advertises.
-pub fn owner_of_shortcut<'a>(lnk: &Path, all: &'a [App], roots: &Roots) -> Option<&'a App> {
-    let _com = links::Com::init();
-    if let Some(code) = links::msi_product(lnk) {
-        return all.iter().find(|a| a.is_msi && a.id.rsplit(':').next().is_some_and(|k| k.eq_ignore_ascii_case(&code)));
-    }
-    let target = norm(&links::target(lnk)?)?;
-    all.iter().find(|app| program_folder(app, all, roots).and_then(|dir| norm(&dir)).is_some_and(|dir| within(&target, &dir)))
 }
 
 pub fn scan(app: &App, all: &[App], roots: &Roots) -> Vec<Leftover> {

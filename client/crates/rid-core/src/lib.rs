@@ -17,6 +17,7 @@ pub mod msi;
 pub mod names;
 pub mod ops;
 pub mod orphans;
+pub mod owner;
 pub mod paths;
 pub mod pipe;
 pub mod procs;

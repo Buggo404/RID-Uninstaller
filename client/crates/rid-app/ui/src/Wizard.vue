@@ -2,16 +2,17 @@
 import { save } from "@tauri-apps/plugin-dialog";
 import { computed, onMounted, ref } from "vue";
 import { report as showError } from "./actions";
-import { type App, type Leftover, type Proc, type Report, api, appIcon, formatSize, localMessage, targetText } from "./api";
+import { type App, type Leftover, type Proc, type Report, api, appIcon, formatSize, isDeclined, localMessage, targetText } from "./api";
 import { t } from "./i18n";
 import { prefs } from "./prefs";
-import type { JobMode } from "./store";
+import { type Run, exitText, newRun, runInOrder } from "./runs";
+import { type JobMode, sizeOf } from "./store";
 import { asking, showMenu } from "./ui";
 
-const props = defineProps<{ mode: JobMode; apps: App[]; ask?: boolean }>();
+const props = defineProps<{ mode: JobMode; apps: App[]; itemized?: boolean }>();
 const emit = defineEmits<{ close: [changed: boolean] }>();
 
-type Step = "confirm" | "running" | "ask" | "failed" | "scanning" | "review" | "removing" | "done";
+type Step = "confirm" | "running" | "results" | "force" | "ask" | "failed" | "scanning" | "review" | "removing" | "done";
 
 const dialog = ref<HTMLDialogElement>();
 const step = ref<Step>("confirm");
@@ -28,15 +29,28 @@ const result = ref<Report | null>(null);
 const silent = ref<boolean[]>([]);
 let changed = false;
 
-const many = props.apps.length > 1;
-const first = props.apps[0].name;
-const label = many ? `${first} +${props.apps.length - 1}` : first;
+/// Itemized: which programs are to be uninstalled, and what became of each.
+const chosen = ref(props.apps.map((a) => a.id));
+const runs = ref<Run[]>([]);
+const stopRest = ref(false);
+const done = computed(() => runs.value.filter((r) => r.state === "done"));
+const unfinished = computed(() => runs.value.filter((r) => r.state !== "done"));
+/// Tried and still there; what never ran, for want of administrator rights too, is not offered for forced removal.
+const forceable = computed(() => runs.value.filter((r) => (r.state === "failed" && !isDeclined(r.message)) || r.state === "cancelled"));
+
+/// The programs this is about: skipped ones drop out, and leftovers are only those of what was removed.
+const about = ref<string[]>(props.apps.map((a) => a.name));
+const many = computed(() => about.value.length > 1);
+const first = computed(() => about.value[0]);
+const label = computed(() => (many.value ? `${first.value} +${about.value.length - 1}` : first.value));
 
 const title = computed(() => {
-  if (step.value !== "confirm" && props.mode !== "force") return label;
-  if (props.mode === "force") return many ? t("wiz.forceMany", props.apps.length) : t("wiz.forceOne", first);
-  if (props.mode === "entry") return many ? t("wiz.entryMany", props.apps.length) : t("wiz.entryOne", first);
-  return many ? t("wiz.uninstallMany", props.apps.length) : t("wiz.uninstallOne", first);
+  const n = about.value.length;
+  if (step.value === "force") return forceable.value.length > 1 ? t("wiz.forceMany", forceable.value.length) : t("wiz.forceOne", forceable.value[0].name);
+  if (step.value !== "confirm" && props.mode !== "force") return label.value;
+  if (props.mode === "force") return many.value ? t("wiz.forceMany", n) : t("wiz.forceOne", first.value);
+  if (props.mode === "entry") return many.value ? t("wiz.entryMany", n) : t("wiz.entryOne", first.value);
+  return many.value ? t("wiz.uninstallMany", n) : t("wiz.uninstallOne", first.value);
 });
 
 const isFile = (l: Leftover) => l.target.kind === "dir" || l.target.kind === "file";
@@ -82,6 +96,54 @@ const runAll = (modify: boolean) =>
     else afterUninstall();
   });
 
+/** Dropped programs: in the order they came, each keeping its own outcome. Also runs the retry. */
+const runItemized = () =>
+  guarded(async () => {
+    step.value = "running";
+    stopRest.value = false;
+    procs.value = [];
+    await runInOrder(
+      runs.value,
+      (run) => {
+        runningName.value = run.name;
+        changed = true;
+        const quiet = prefs.quietUninstall && silent.value[props.apps.findIndex((a) => a.id === run.id)] === true;
+        return api.uninstallRun(run.id, false, quiet);
+      },
+      () => stopRest.value,
+      isDeclined,
+    );
+    if (runs.value.length === 1 && done.value.length) return leaveResults();
+    step.value = "results";
+    // Files in use are the usual reason an uninstaller gives up.
+    if (unfinished.value.length) procs.value = await api.processes(unfinished.value.map((r) => r.id));
+  });
+
+/** Only what was really uninstalled goes on to the search for leftovers. */
+function leaveResults() {
+  procs.value = [];
+  scanIds.value = done.value.map((r) => r.id);
+  if (done.value.length) about.value = done.value.map((r) => r.name);
+  afterUninstall();
+}
+
+function forceItemized() {
+  const all = [...done.value, ...forceable.value];
+  procs.value = [];
+  scanIds.value = all.map((r) => r.id);
+  about.value = all.map((r) => r.name);
+  scan();
+}
+
+const runDetail = (r: Run) =>
+  [
+    localMessage(r.message),
+    r.exitCode === null ? "" : t("run.exit", exitText(r.exitCode)),
+    r.stillInstalled === null ? "" : t(r.stillInstalled ? "run.still" : "run.gone"),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
 function afterUninstall() {
   if (!scanIds.value.length || prefs.wizard === "off") return close();
   if (prefs.wizard === "auto") return scan();
@@ -105,16 +167,17 @@ const scan = () =>
 
 const kill = () =>
   guarded(async () => {
-    const problems = await api.killProcesses(scanIds.value, procs.value.map((p) => p.pid));
+    const ids = step.value === "results" ? unfinished.value.map((r) => r.id) : scanIds.value;
+    const problems = await api.killProcesses(ids, procs.value.map((p) => p.pid));
     if (problems.length) showError(problems.join("\n"));
-    procs.value = await api.processes(scanIds.value);
+    procs.value = await api.processes(ids);
   });
 
 const finish = () =>
   guarded(async () => {
     step.value = "removing";
     const targets = found.value.filter((l) => l.checked).map((l) => l.target);
-    result.value = await api.removeLeftovers(label, scanIds.value, targets, prefs.permanentDelete);
+    result.value = await api.removeLeftovers(label.value, scanIds.value, targets, prefs.permanentDelete);
     changed = true;
     step.value = "done";
   });
@@ -122,12 +185,18 @@ const finish = () =>
 const removeEntries = () =>
   guarded(async () => {
     step.value = "removing";
-    result.value = await api.removeEntries(label, props.apps.map((a) => a.id));
+    result.value = await api.removeEntries(label.value, props.apps.map((a) => a.id));
     changed = true;
     step.value = "done";
   });
 
 function confirm() {
+  if (props.itemized) {
+    const apps = props.apps.filter((a) => chosen.value.includes(a.id));
+    about.value = apps.map((a) => a.name);
+    runs.value = apps.map(newRun);
+    return runItemized();
+  }
   if (dontAsk.value) prefs.confirmUninstall = false;
   if (props.mode === "uninstall") return runAll(false);
   if (props.mode === "entry") return removeEntries();
@@ -151,21 +220,21 @@ function setGroup(items: { checked: boolean }[], checked: boolean) {
 }
 
 async function saveLog() {
-  const path = await save({ defaultPath: `${first}_UninstallLog.log`, filters: [{ name: t("wiz.logFilter"), extensions: ["log", "txt"] }] });
+  const path = await save({ defaultPath: `${first.value}_UninstallLog.log`, filters: [{ name: t("wiz.logFilter"), extensions: ["log", "txt"] }] });
   if (!path || !result.value) return;
   const lines = result.value.log.map((l) => `${l.ok ? "OK    " : "FAILED"} ${l.target.kind.padEnd(9)} ${targetText(l.target)}  (${l.message})`);
   const pending = result.value.pending_reboot.map((p) => `REBOOT ${p}`);
-  api.saveTextFile(path, [label, new Date().toISOString(), "", ...lines, ...pending, ""].join("\r\n")).catch(showError);
+  api.saveTextFile(path, [label.value, new Date().toISOString(), "", ...lines, ...pending, ""].join("\r\n")).catch(showError);
 }
 
 async function exportXml() {
-  const path = await save({ defaultPath: `${first}_Traces.xml`, filters: [{ name: t("wiz.xmlFilter"), extensions: ["xml"] }] });
+  const path = await save({ defaultPath: `${first.value}_Traces.xml`, filters: [{ name: t("wiz.xmlFilter"), extensions: ["xml"] }] });
   if (!path) return;
   const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
   const items = found.value.map(
     (l) => `  <Item kind="${l.target.kind}" evidence="${l.evidence}" selected="${l.checked}" sizeKB="${l.size_kb}">${esc(targetText(l.target))}</Item>`,
   );
-  const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<Leftovers program="${esc(label)}">\n${items.join("\n")}\n</Leftovers>\n`;
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<Leftovers program="${esc(label.value)}">\n${items.join("\n")}\n</Leftovers>\n`;
   api.saveTextFile(path, xml).catch(showError);
 }
 
@@ -176,7 +245,7 @@ onMounted(() =>
     if (props.mode !== "uninstall") return;
     silent.value = await api.quietSupport(props.apps.map((a) => a.id));
     // Only an ordinary uninstall can skip its question; force removal and entry removal always ask.
-    if (!prefs.confirmUninstall && !props.ask && step.value === "confirm") confirm();
+    if (!prefs.confirmUninstall && !props.itemized && step.value === "confirm") confirm();
   }),
 );
 </script>
@@ -186,7 +255,21 @@ onMounted(() =>
     <h2 id="wizard-title">{{ title }}</h2>
 
     <template v-if="step === 'confirm'">
-      <ul class="app-cards">
+      <ul v-if="itemized" class="app-cards">
+        <li v-for="(a, i) in apps" :key="a.id">
+          <label class="check drop-app">
+            <input v-model="chosen" type="checkbox" :value="a.id" :aria-label="a.name" />
+            <img class="app-icon" :src="appIcon(a)" alt="" />
+            <span class="drop-head">
+              <span class="app-card-name">{{ a.name }}</span>
+              <span class="drop-path">{{ [a.publisher, a.version, formatSize(sizeOf(a))].filter(Boolean).join(" · ") }}</span>
+              <span v-if="a.install_location" class="drop-path">{{ a.install_location }}</span>
+            </span>
+            <span v-if="prefs.quietUninstall && silent[i] === false" class="chip">{{ t("wiz.needsYou") }}</span>
+          </label>
+        </li>
+      </ul>
+      <ul v-else class="app-cards">
         <li v-for="(a, i) in apps" :key="a.id">
           <img class="app-icon" :src="appIcon(a)" alt="" />
           <span class="app-card-name">{{ a.name }}</span>
@@ -200,11 +283,12 @@ onMounted(() =>
         <label class="check"><input v-model="understood" type="checkbox" /> {{ t("wiz.forceCheck") }}</label>
       </template>
       <div class="dialog-buttons">
-        <label v-if="mode === 'uninstall'" class="check"><input v-model="dontAsk" type="checkbox" /> {{ t("wiz.dontAsk") }}</label>
+        <span v-if="itemized && many" class="note">{{ t("run.order") }}</span>
+        <label v-else-if="mode === 'uninstall' && !itemized" class="check"><input v-model="dontAsk" type="checkbox" /> {{ t("wiz.dontAsk") }}</label>
         <span class="spacer"></span>
         <button type="button" class="btn" @click="close">{{ t("btn.cancel") }}</button>
-        <button type="button" class="btn danger" autofocus :disabled="mode === 'force' && !understood" @click="confirm">
-          {{ mode === "uninstall" ? t("wiz.uninstall") : t("btn.yes") }}
+        <button type="button" class="btn danger" autofocus :disabled="(mode === 'force' && !understood) || (itemized && !chosen.length)" @click="confirm">
+          {{ itemized && many ? t("run.start", chosen.length) : mode === "uninstall" ? t("wiz.uninstall") : t("btn.yes") }}
         </button>
       </div>
     </template>
@@ -212,10 +296,58 @@ onMounted(() =>
     <template v-else-if="step === 'running'">
       <p role="status">{{ t(mode === "modify" ? "wiz.modifying" : "wiz.running", runningName) }}</p>
       <div class="progress" role="progressbar"><i></i></div>
+      <ul v-if="runs.length > 1" class="app-cards">
+        <li v-for="r in runs" :key="r.id">
+          <span class="app-card-name">{{ r.name }}</span>
+          <span class="chip" :class="{ safe: r.state === 'done', warn: r.state === 'failed' || r.state === 'cancelled' }">{{ t(`run.${r.state}`) }}</span>
+        </li>
+      </ul>
       <div class="dialog-buttons">
         <span class="note">{{ t("wiz.runningInfo") }}</span>
         <span class="spacer"></span>
+        <button v-if="runs.some((r) => r.state === 'waiting')" type="button" class="btn" :disabled="stopRest" @click="stopRest = true">{{ t("run.stopRest") }}</button>
         <button type="button" class="btn" :title="t('wiz.cancelInfo')" @click="api.uninstallCancel()">{{ t("wiz.cancelRun") }}</button>
+      </div>
+    </template>
+
+    <template v-else-if="step === 'results'">
+      <p role="status">{{ t("run.summary", done.length, runs.length) }}</p>
+      <ul class="app-cards">
+        <li v-for="r in runs" :key="r.id">
+          <span class="drop-head">
+            <span class="app-card-name">{{ r.name }}</span>
+            <span v-if="runDetail(r)" class="drop-path">{{ runDetail(r) }}</span>
+          </span>
+          <span class="chip" :class="{ safe: r.state === 'done', warn: r.state === 'failed' || r.state === 'cancelled' }">{{ t(`run.${r.state}`) }}</span>
+        </li>
+      </ul>
+      <div v-if="procs.length" class="notice" role="alert">
+        <p>{{ t("run.procs") }}</p>
+        <ul>
+          <li v-for="p in procs" :key="p.pid">{{ p.path }} ({{ p.pid }})</li>
+        </ul>
+        <button type="button" class="btn" @click="kill">{{ t("wiz.kill") }}</button>
+      </div>
+      <div class="dialog-buttons">
+        <button v-if="forceable.length" type="button" class="btn" @click="(understood = false), (step = 'force')">{{ t("run.force") }}</button>
+        <span class="spacer"></span>
+        <button v-if="unfinished.length" type="button" class="btn" @click="runItemized">{{ t("run.retry", unfinished.length) }}</button>
+        <button type="button" class="btn primary" autofocus @click="leaveResults">{{ t(done.length && prefs.wizard !== "off" ? "run.next" : "btn.close") }}</button>
+      </div>
+    </template>
+
+    <template v-else-if="step === 'force'">
+      <ul class="app-cards">
+        <li v-for="r in forceable" :key="r.id">
+          <span class="app-card-name">{{ r.name }}</span>
+        </li>
+      </ul>
+      <p class="note">{{ t("wiz.forceInfo") }}</p>
+      <label class="check"><input v-model="understood" type="checkbox" /> {{ t("wiz.forceCheck") }}</label>
+      <div class="dialog-buttons">
+        <span class="spacer"></span>
+        <button type="button" class="btn" @click="step = 'results'">{{ t("btn.cancel") }}</button>
+        <button type="button" class="btn danger" :disabled="!understood" @click="forceItemized">{{ t("btn.yes") }}</button>
       </div>
     </template>
 

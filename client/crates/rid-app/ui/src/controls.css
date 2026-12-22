@@ -586,6 +586,82 @@ input:is([type="checkbox"], [type="radio"]):disabled {
   background: var(--hover);
 }
 
+.app-cards.drop-rows {
+  max-height: 52vh;
+}
+
+.app-cards.drop-rows li {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.app-cards .note {
+  margin: 0;
+}
+
+.drop-head {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.drop-path {
+  color: var(--faint);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.check.drop-app {
+  flex: 1;
+  gap: 10px;
+  min-width: 0;
+  margin: 0;
+}
+
+.drop-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.drop-match {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+.drop-match:hover,
+.drop-match:focus-visible {
+  background: var(--active);
+}
+
+/* Shown while something is dragged over the window. It never takes the pointer. */
+.drop-hint {
+  position: fixed;
+  z-index: 50;
+  inset: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed var(--border-strong);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface), transparent 8%);
+  font-size: 15px;
+  text-align: center;
+  pointer-events: none;
+}
+
 .app-card-name {
   flex: 1;
   overflow: hidden;

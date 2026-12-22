@@ -5,7 +5,8 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from "vue";
 import { actionItems, jump, report } from "./actions";
 import AiDialog from "./AiDialog.vue";
-import { type LaunchRequest, api, formatSize, targetText } from "./api";
+import DropDialog from "./DropDialog.vue";
+import { type App, type LaunchRequest, api, formatSize, targetText } from "./api";
 import GlobalSearch from "./GlobalSearch.vue";
 import HistoryDialog from "./HistoryDialog.vue";
 import { type MsgKey, lang, locales, t } from "./i18n";
@@ -19,10 +20,12 @@ import {
   type ListCategory,
   type StartupGroup,
   category,
+  dropped,
   filter,
   inv,
   job,
   leftovers,
+  locate,
   orphanCategories,
   orphanTotalKb,
   recentCount,
@@ -31,13 +34,13 @@ import {
   refreshStartup,
   refreshUpdates,
   rows,
-  selected,
   sizing,
   start,
   startup,
   totalKb,
   tracedView,
   tracing,
+  upgradeJob,
   upgrades,
   view,
 } from "./store";
@@ -286,7 +289,23 @@ watch(view, () => (filter.value = ""));
 
 function finished(changed: boolean) {
   job.value = null;
-  if (changed) reload();
+  if (!changed) return;
+  // A program that is gone took its startup entries with it and may have left something behind.
+  // What was never read is not read now.
+  refresh().catch(report);
+  if (startup.loaded) refreshStartup().catch(console.error);
+  if (leftovers.scanned) refreshOrphans().catch(console.error);
+}
+
+/** Something is being worked on or asked: what comes from outside must not take its place. */
+const occupied = () => !!document.querySelector("dialog[open]") || !!job.value || !!dropped.value || upgradeJob.running;
+const dragging = ref(false);
+
+function startDropped(apps: App[]) {
+  const fromShell = dropped.value?.shell;
+  dropped.value = null;
+  if (fromShell && apps.length === 1) locate("app", apps[0].id);
+  job.value = { mode: "uninstall", apps, itemized: true };
 }
 
 async function exportHtml() {
@@ -360,17 +379,11 @@ function onKey(e: KeyboardEvent) {
 /** Acts on what Explorer's context menu (or a command line) asked for, once the list is loaded. */
 function handleLaunch(request: LaunchRequest | null) {
   if (!request) return;
+  if (occupied()) return void notify(t("launch.busy"));
   if (request.kind === "startup") view.value = "startup";
   else if (request.kind === "store_apps") category.value = "store";
   else if (request.kind === "trace") tracing.value = { path: request.path };
-  else {
-    const app = inv.value.apps.find((a) => a.id === request.app_id);
-    if (!app) return report(t("launch.noProgram", request.shortcut));
-    category.value = app.category;
-    selected.clear();
-    selected.add(app.id);
-    job.value = { mode: "uninstall", apps: [app], ask: true };
-  }
+  else dropped.value = { paths: [request.shortcut], shell: true };
 }
 
 onMounted(() => {
@@ -387,6 +400,14 @@ onMounted(() => {
     .catch(report);
   // Rid started again while this window is open: the request comes here instead.
   void listen<LaunchRequest>("launch", (e) => handleLaunch(e.payload));
+  void win.onDragDropEvent(({ payload }) => {
+    if (payload.type === "over") return;
+    dragging.value = payload.type === "enter" && !occupied();
+    if (payload.type !== "drop" || !payload.paths.length || occupied()) return;
+    menu.value = null;
+    openMenu.value = false;
+    dropped.value = { paths: payload.paths };
+  });
   const sized = () => win.isMaximized().then((is) => (maximized.value = is), console.error);
   void win.onResized(sized);
   sized();
@@ -599,7 +620,12 @@ onUnmounted(() => removeEventListener("keydown", onKey));
     </dialog>
 
     <!-- Keyed so that a new job always starts a fresh wizard. -->
-    <Wizard v-if="job" :key="job.apps[0].id + job.mode" :mode="job.mode" :apps="job.apps" :ask="job.ask" @close="finished" />
+    <Wizard v-if="job" :key="job.apps[0].id + job.mode" :mode="job.mode" :apps="job.apps" :itemized="job.itemized" @close="finished" />
+    <DropDialog v-if="dropped" :paths="dropped.paths" @start="startDropped" @close="dropped = null" />
+    <div v-if="dragging" class="drop-hint" role="status">
+      <p>{{ t("drop.hint") }}</p>
+      <p class="note">{{ t("drop.safe") }}</p>
+    </div>
     <HistoryDialog v-if="showHistory" @close="(showHistory = false), finished($event)" />
     <TraceDialog v-if="tracing" :append-to="tracing.appendTo" :initial-path="tracing.path" @close="(tracing = null), finished($event)" />
 

@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import { computed, reactive, ref } from "vue";
+import { computed, reactive, ref, watch } from "vue";
 import {
   type App,
   type Category,
@@ -36,8 +36,11 @@ export const sizing = ref(0);
 export const category = ref<ListCategory>("apps");
 export const filter = ref("");
 export const selected = reactive(new Set<string>());
-/// `ask`: confirm even if the user turned confirmations off (requests coming from outside the window).
-export const job = ref<{ mode: JobMode; apps: App[]; ask?: boolean } | null>(null);
+/// `itemized`: programs found for something dropped on the window or picked in Explorer. Always confirmed,
+/// run in the given order, with the outcome of each shown.
+export const job = ref<{ mode: JobMode; apps: App[]; itemized?: boolean } | null>(null);
+/// Files, shortcuts and folders to find the programs of; `shell` when Explorer's menu sent them.
+export const dropped = ref<{ paths: string[]; shell?: boolean } | null>(null);
 /// The install-and-trace dialog: `null` closed, otherwise open (optionally appending to a program).
 export const tracing = ref<{ appendTo?: App; path?: string } | null>(null);
 export const tracedView = ref<TraceRecord | null>(null);
@@ -55,6 +58,17 @@ function savedSizes(): [string, number][] {
   }
 }
 const sizes = reactive(new Map<string, number>(savedSizes()));
+
+/** Resolves once the program list is not being read. */
+export const listReady = () =>
+  new Promise<void>((resolve) => {
+    if (!loading.value) return resolve();
+    const stop = watch(loading, (on) => {
+      if (on) return;
+      stop();
+      resolve();
+    });
+  });
 
 export const sizeOf = (a: App): number | null => a.size_kb ?? sizes.get(a.id) ?? null;
 
@@ -145,6 +159,15 @@ export async function refresh() {
     loading.value = false;
   }
   const ids = new Set(inv.value.apps.map((a) => a.id));
+  // The list comes without update badges; those of the last check still hold, except for programs now gone.
+  for (const [id, item] of [...upgradeOf]) {
+    const app = byId.value.get(id);
+    if (app) app.update = item.available;
+    else {
+      upgradeOf.delete(id);
+      upgrades.items = upgrades.items.filter((u) => u.id !== item.id);
+    }
+  }
   for (const id of [...selected]) if (!ids.has(id)) selected.delete(id);
   for (const id of [...sizes.keys()]) if (!ids.has(id)) sizes.delete(id);
 

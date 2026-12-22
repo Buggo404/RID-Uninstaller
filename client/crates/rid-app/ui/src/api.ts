@@ -80,6 +80,8 @@ export interface UpgradeResult {
 export const api = {
   listApps: () => invoke<Inventory>("list_apps"),
   msiLocations: () => invoke<[id: string, folder: string][]>("msi_locations"),
+  /** Which installed program each file, shortcut or folder belongs to; nothing is run or changed. */
+  identify: (paths: string[]) => invoke<Identified[]>("identify", { paths }),
   /** Results arrive as `dir-size` events; the promise settles when the whole pass is done. */
   dirSizes: (pass: number, items: [id: string, folder: string][]) => invoke<void>("dir_sizes", { pass, items }),
   openFolder: (path: string) => invoke<void>("open_folder", { path }),
@@ -153,9 +155,18 @@ export interface Answer {
 
 export type LaunchRequest =
   | { kind: "trace"; path: string }
-  | { kind: "uninstall"; app_id: string | null; shortcut: string }
+  | { kind: "uninstall"; shortcut: string }
   | { kind: "startup" }
   | { kind: "store_apps" };
+
+export interface Identified {
+  path: string;
+  /** What a shortcut leads to. */
+  target: string | null;
+  /** One id without a `reason` is the answer; otherwise these are suggestions. */
+  app_ids: string[];
+  reason: "missing" | "target_missing" | "unreadable" | "unsupported" | "shell_entry" | "system" | "not_installed" | "contains" | null;
+}
 
 export interface TraceResult {
   items: Target[];
@@ -309,7 +320,11 @@ export interface Report {
 const knownMessages: [string, MsgKey][] = [
   ["Administrator rights were not granted.", "err.declined"],
   ["needs administrator rights", "err.needsAdmin"],
+  ["this program has no uninstaller", "err.noUninstaller"],
 ];
+
+/** The administrator prompt was answered with no: asking again for the next item would only repeat it. */
+export const isDeclined = (message: string) => message === knownMessages[0][0];
 
 export function localMessage(message: string): string {
   const known = knownMessages.find(([text]) => message === text);
