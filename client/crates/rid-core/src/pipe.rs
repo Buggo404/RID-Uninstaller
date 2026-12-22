@@ -25,13 +25,17 @@ use windows::Win32::System::Pipes::{
 };
 use windows::core::HSTRING;
 
-/// One end of the channel.
+/// One end of the channel: a reading half and a writing half, which can be used from different threads.
 pub struct Channel {
-    reader: BufReader<File>,
-    writer: File,
+    pub reader: Reader,
+    pub writer: Writer,
     /// The process on the other end.
     pub peer: u32,
 }
+
+pub struct Reader(BufReader<File>);
+
+pub struct Writer(File);
 
 fn raw(file: &File) -> HANDLE {
     use std::os::windows::io::AsRawHandle;
@@ -39,17 +43,52 @@ fn raw(file: &File) -> HANDLE {
 }
 
 impl Channel {
-    pub fn send(&mut self, line: &str) -> io::Result<()> {
-        debug_assert!(!line.contains('\n'));
-        self.writer.write_all(line.as_bytes())?;
-        self.writer.write_all(b"\n")?;
-        self.writer.flush()
+    fn new(file: File, peer: u32) -> io::Result<Channel> {
+        Ok(Channel { reader: Reader(BufReader::new(file.try_clone()?)), writer: Writer(file), peer })
     }
 
-    /// The next line; `Ok(None)` when the other end has gone.
+    pub fn send(&mut self, line: &str) -> io::Result<()> {
+        self.writer.send(line)
+    }
+
     pub fn receive(&mut self) -> io::Result<Option<String>> {
+        self.reader.receive()
+    }
+
+    pub fn receive_within(&mut self, timeout: Duration) -> io::Result<Option<String>> {
+        self.reader.receive_within(timeout)
+    }
+}
+
+impl Writer {
+    /// Writes `line` and its end in one go, so the reader never waits in the middle of a line.
+    pub fn send(&mut self, line: &str) -> io::Result<()> {
+        debug_assert!(!line.contains('\n'));
+        let mut bytes = Vec::with_capacity(line.len() + 1);
+        bytes.extend_from_slice(line.as_bytes());
+        bytes.push(b'\n');
+        self.0.write_all(&bytes)?;
+        self.0.flush()
+    }
+
+    /// A second handle on the same pipe, for a thread that must write while another waits for a reply.
+    pub fn try_clone(&self) -> io::Result<Writer> {
+        Ok(Writer(self.0.try_clone()?))
+    }
+}
+
+impl Reader {
+    /// The next line; `Ok(None)` when the other end has gone.
+    ///
+    /// Waits by looking, not by reading: the pipe is opened for plain (synchronous) I/O, and Windows lets
+    /// only one such call at a time work on it. A read left waiting for the other end would hold up every
+    /// write from this end (a reply, a cancel) until something arrived, and both ends could wait forever.
+    pub fn receive(&mut self) -> io::Result<Option<String>> {
+        while !self.ready() {
+            std::thread::sleep(Duration::from_millis(15));
+        }
         let mut line = String::new();
-        match self.reader.read_line(&mut line) {
+        match self.0.read_line(&mut line) {
             Ok(0) => Ok(None),
             Ok(_) => Ok(Some(line.trim_end_matches(['\r', '\n']).to_string())),
             Err(e) if e.raw_os_error() == Some(109) => Ok(None), // ERROR_BROKEN_PIPE
@@ -59,12 +98,12 @@ impl Channel {
 
     /// Whether a line (or the end) is waiting, without blocking.
     pub fn ready(&self) -> bool {
-        if !self.reader.buffer().is_empty() {
+        if !self.0.buffer().is_empty() {
             return true;
         }
         let mut available = 0u32;
         // SAFETY: a valid pipe handle; only the count is asked for.
-        match unsafe { PeekNamedPipe(raw(self.reader.get_ref()), None, 0, None, Some(&mut available), None) } {
+        match unsafe { PeekNamedPipe(raw(self.0.get_ref()), None, 0, None, Some(&mut available), None) } {
             Ok(()) => available > 0,
             Err(_) => true, // broken: the next receive reports it
         }
@@ -158,8 +197,7 @@ impl Listener {
         if client != expected || !same_program(client) {
             return Err(io::Error::other("an unexpected process connected to the helper channel"));
         }
-        let file = File::from(self.handle);
-        Ok(Channel { reader: BufReader::new(file.try_clone()?), writer: file, peer: client })
+        Channel::new(File::from(self.handle), client)
     }
 }
 
@@ -189,7 +227,7 @@ pub fn connect(name: &str, expected: u32) -> io::Result<Channel> {
     if server != expected || !same_program(server) {
         return Err(io::Error::other("the helper channel does not belong to the window that started this helper"));
     }
-    Ok(Channel { reader: BufReader::new(file.try_clone()?), writer: file, peer: server })
+    Channel::new(file, server)
 }
 
 /// Whether process `pid` runs this very program file.
@@ -233,6 +271,30 @@ mod tests {
         server.send("back").unwrap();
         client.join().unwrap();
         assert_eq!(server.receive().unwrap(), None, "the other end has gone");
+    }
+
+    /// The helper waits for messages on one thread and replies on another; a waiting read must not hold up
+    /// the writes of the same end.
+    #[test]
+    fn writing_while_the_same_end_waits_to_read() {
+        let name = new_name();
+        let listener = Listener::create(&name).unwrap();
+        let me = std::process::id();
+        let client = std::thread::spawn({
+            let name = name.clone();
+            move || {
+                let c = connect(&name, me).unwrap();
+                let (mut reader, mut writer) = (c.reader, c.writer);
+                let waiting = std::thread::spawn(move || reader.receive().unwrap());
+                std::thread::sleep(Duration::from_millis(200));
+                writer.send("while waiting").unwrap();
+                waiting.join().unwrap()
+            }
+        });
+        let mut server = listener.accept(me).unwrap();
+        assert_eq!(server.receive_within(Duration::from_secs(5)).unwrap().as_deref(), Some("while waiting"));
+        server.send("done").unwrap();
+        assert_eq!(client.join().unwrap().as_deref(), Some("done"));
     }
 
     #[test]

@@ -37,5 +37,8 @@ export async function loadPrefs() {
   const saved = await api.loadPrefs().catch(() => null);
   Object.assign(prefs, migrate(saved));
   watch(prefs, () => void savePrefs(), { deep: true });
-  if (prefs.quarantine !== "never") api.quarantinePurgeOld(Number(prefs.quarantine)).catch(console.error);
+  // Also tells the administrator side how long machine batches are kept, so it can drop old ones whenever it runs.
+  const keep = () => api.quarantinePurgeOld(prefs.quarantine === "never" ? null : Number(prefs.quarantine)).catch(console.error);
+  keep();
+  watch(() => prefs.quarantine, keep);
 }

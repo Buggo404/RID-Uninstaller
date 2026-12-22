@@ -714,6 +714,22 @@ pub fn purge(id: &str) -> io::Result<Vec<String>> {
     Ok(left.iter().filter(|p| !p.is_dir()).map(|p| p.to_string_lossy().into_owned()).collect())
 }
 
+/// For a removal the user asked to make permanent: empties its batch straight away. Removal always goes
+/// through quarantine, which is where the safety checks and the handling of files in use live. Not when
+/// files wait for a restart: they arrive in quarantine after it, and without their batch nothing would
+/// clear them. Files still loaded by a running program go at the next restart and are listed as such.
+pub fn make_permanent(report: &mut Report) {
+    if !report.pending_reboot.is_empty() {
+        return;
+    }
+    if let Some(batch) = report.batch.take() {
+        match purge(&batch) {
+            Ok(at_restart) => report.pending_reboot = at_restart,
+            Err(_) => report.batch = Some(batch),
+        }
+    }
+}
+
 /// Drops batches older than `days` from the stores this process may change: the user's own, and the
 /// machine's when elevated. Legacy records are never dropped unasked. Returns how many were removed.
 pub fn purge_older_than(days: u64) -> usize {

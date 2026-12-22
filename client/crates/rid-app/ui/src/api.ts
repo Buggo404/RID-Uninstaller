@@ -1,4 +1,5 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { type MsgKey, t } from "./i18n";
 
 export type Category = "apps" | "system" | "hidden" | "store" | "packages";
 
@@ -118,7 +119,7 @@ export const api = {
   quarantineList: () => invoke<BatchInfo[]>("quarantine_list"),
   quarantineRestore: (id: string) => invoke<string[]>("quarantine_restore", { id }),
   quarantinePurge: (id: string) => invoke<string[]>("quarantine_purge", { id }),
-  quarantinePurgeOld: (days: number) => invoke<number>("quarantine_purge_old", { days }),
+  quarantinePurgeOld: (days: number | null) => invoke<number>("quarantine_purge_old", { days }),
   startupList: () => invoke<StartupItem[]>("startup_list"),
   startupSetEnabled: (source: StartupSource, name: string, enabled: boolean) =>
     invoke<void>("startup_set_enabled", { source, name, enabled }),
@@ -302,12 +303,25 @@ export interface Report {
   pending_reboot: string[];
 }
 
+/** Backend messages that the window puts in the user's language. */
+const knownMessages: [string, MsgKey][] = [
+  ["Administrator rights were not granted.", "err.declined"],
+  ["needs administrator rights", "err.needsAdmin"],
+];
+
+export function localMessage(message: string): string {
+  const known = knownMessages.find(([text]) => message === text);
+  return known ? t(known[1]) : message;
+}
+
 export interface BatchInfo {
   id: string;
   label: string;
   created: number;
   items: number;
   size_kb: number;
+  /** Where the record is kept: the user's own store, the administrators-only one, or a 0.2 portable copy's. */
+  store: "user" | "machine" | "legacy";
 }
 
 export function targetText(t: Target): string {

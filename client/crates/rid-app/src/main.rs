@@ -10,7 +10,9 @@ use rid_core::ops::{self, BatchInfo, Report};
 use rid_core::procs::{self, Proc};
 use rid_core::safety::Roots;
 use rid_core::scan::{self, Leftover, Target};
-use rid_core::{ai, facts, icons, installer, orphans, paths, rules, secrets, shell, startup, trace, traced, uninstall, updates};
+use rid_core::paths::Scope;
+use rid_core::worker::{self, Job};
+use rid_core::{ai, elevation, facts, icons, installer, orphans, paths, rules, secrets, shell, startup, traced, uninstall, updates};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{Emitter, Manager};
@@ -29,8 +31,8 @@ struct AppState {
     /// just been uninstalled is no longer in the registry but its leftovers still need its details.
     apps: Mutex<Vec<App>>,
     cancel: AtomicBool,
-    /// Result of the last install recording, until the user decides what to do with it.
-    pending_trace: Mutex<Vec<Target>>,
+    /// Administrator work: in this process when it is elevated, otherwise in a helper started through UAC.
+    elevated: worker::Elevated,
     /// The list read while the window was still starting, for the first `list_apps`.
     prefetch: Mutex<Option<std::thread::JoinHandle<Inventory>>>,
     /// The newest size-measuring pass; older ones stop when they see a newer number.
@@ -123,7 +125,8 @@ struct TraceResult {
     new_apps: Vec<App>,
 }
 
-/// Runs a setup file under the tracer. Events are streamed to the window as `trace-event`.
+/// Runs a setup file under the tracer (which needs administrator rights). Events are streamed to the
+/// window as `trace-event`; the recording stays with the administrator side until it is saved or reverted.
 #[tauri::command(async)]
 fn trace_run(app: tauri::AppHandle, state: State, path: String, arguments: String) -> CmdResult<TraceResult> {
     if !Path::new(&path).is_file() {
@@ -135,54 +138,23 @@ fn trace_run(app: tauri::AppHandle, state: State, path: String, arguments: Strin
         false => format!("\"{path}\" {arguments}"),
     };
     let before: Vec<String> = inventory::list().apps.into_iter().map(|a| a.id).collect();
-    state.cancel.store(false, Ordering::Relaxed);
-    // Windows Installer works in its service process, also when a setup.exe merely wraps an MSI.
-    let recording = trace::record(command.trim(), true, &state.cancel, |event| {
+    let done: worker::TraceDone = state.elevated.run(Job::TraceRun { command: command.trim().to_string() }, &mut |event| {
         let _ = app.emit("trace-event", event);
-    })
-    .map_err(err)?;
-    let items = traced::reduce(&recording.events);
-    *state.pending_trace.lock().map_err(err)? = items.clone();
+    })?;
     let new_apps = inventory::list().apps.into_iter().filter(|a| !before.contains(&a.id)).collect();
-    Ok(TraceResult { items, dropped: recording.dropped, new_apps })
+    Ok(TraceResult { items: done.items, dropped: done.dropped, new_apps })
 }
 
 /// Keeps the last recording: for `app_id`, or as a list entry of its own named `custom_name`.
 #[tauri::command(async)]
 fn trace_save(state: State, app_id: Option<String>, custom_name: Option<String>, dependents: Vec<String>, append: bool) -> CmdResult {
-    let items = std::mem::take(&mut *state.pending_trace.lock().map_err(err)?);
-    let (id, name) = match (app_id, custom_name) {
-        (Some(id), _) => {
-            let name = inventory::list().apps.into_iter().find(|a| a.id == id).map(|a| a.name).unwrap_or_default();
-            (id, name)
-        }
-        (None, Some(name)) if !name.trim().is_empty() => (format!("TRACE:{}", name.trim()), name.trim().to_string()),
-        _ => return Err("nothing to attach the recording to".into()),
-    };
-    if append {
-        return traced::append(&id, items).map_err(err);
-    }
-    if id.starts_with("TRACE:") && traced::load(&id).is_some() {
-        return Err(format!("'{name}' already exists in the list, choose another name"));
-    }
-    traced::save(&traced::Record { app_id: id, name, created: traced::now(), items, dependents }).map_err(err)
+    state.elevated.run(Job::TraceSave { app_id, custom_name, dependents, append }, &mut |_| {})
 }
 
 /// Undoes the installation just recorded: removes everything it created.
 #[tauri::command(async)]
 fn trace_revert(state: State) -> CmdResult<Report> {
-    let items = std::mem::take(&mut *state.pending_trace.lock().map_err(err)?);
-    let keys: Vec<String> = items
-        .iter()
-        .filter_map(|i| match i {
-            Target::RegKey { key } => Some(key.clone()),
-            _ => None,
-        })
-        .collect();
-    let others = scan::other_program_dirs(&[], &inventory::list_full().apps);
-    // The freshly installed program is in `others`; its own folder is refused, which is why
-    // reverting is offered only when the installation registered nothing.
-    ops::remove("Reverted installation", &items, &Roots::from_system(), &others, &keys).map_err(err)
+    state.elevated.run(Job::TraceRevert, &mut |_| {})
 }
 
 #[tauri::command(async)]
@@ -191,8 +163,11 @@ fn trace_get(id: String) -> Option<traced::Record> {
 }
 
 #[tauri::command(async)]
-fn trace_forget(id: String) -> CmdResult {
-    traced::forget(&id).map_err(err)
+fn trace_forget(state: State, id: String) -> CmdResult {
+    if traced::load(&id).is_none() {
+        return Ok(());
+    }
+    state.elevated.run(Job::TraceForget { app_id: id }, &mut |_| {})
 }
 
 #[derive(Serialize, Clone)]
@@ -234,10 +209,10 @@ fn context_menu_enabled() -> bool {
     shell::context_menu_enabled()
 }
 
-#[tauri::command]
-fn set_context_menu(enabled: bool, trace_label: String, uninstall_label: String) -> CmdResult {
-    let app = std::env::current_exe().map_err(err)?;
-    shell::set_context_menu(enabled, &app, &trace_label, &uninstall_label).map_err(err)
+/// Explorer's menu entries live under HKEY_LOCAL_MACHINE, for every user of the machine.
+#[tauri::command(async)]
+fn set_context_menu(state: State, enabled: bool, trace_label: String, uninstall_label: String) -> CmdResult {
+    state.elevated.run(Job::ContextMenu { enabled, trace_label, uninstall_label }, &mut |_| {})
 }
 
 #[tauri::command]
@@ -466,11 +441,18 @@ struct RunResult {
 fn uninstall_run(state: State, id: String, modify: bool, quiet: bool) -> CmdResult<RunResult> {
     let app = known(&state, std::slice::from_ref(&id))?.remove(0);
     state.cancel.store(false, Ordering::Relaxed);
-    let outcome = if modify { uninstall::modify(&app, &state.cancel) } else { uninstall::uninstall(&app, quiet, &state.cancel) }
-        .map_err(|e| match e.raw_os_error() {
-            Some(740) => "This uninstaller needs administrator rights. Start Rid Uninstaller as administrator.".into(),
-            _ => err(e),
-        })?;
+    let elevated = || state.elevated.run::<uninstall::Outcome>(Job::Uninstall { app_id: id.clone(), modify, quiet }, &mut |_| {});
+    let outcome = if !elevation::is_elevated() && worker::uninstall_needs_admin(&app, &Roots::from_system()) {
+        elevated()?
+    } else {
+        let local = if modify { uninstall::modify(&app, &state.cancel) } else { uninstall::uninstall(&app, quiet, &state.cancel) };
+        match local {
+            Ok(outcome) => outcome,
+            // ERROR_ELEVATION_REQUIRED: a per-user program whose uninstaller asks for an administrator all the same.
+            Err(e) if e.raw_os_error() == Some(740) && !elevation::is_elevated() => elevated()?,
+            Err(e) => return Err(err(e)),
+        }
+    };
     let still_installed = inventory::list().apps.iter().any(|a| a.id == id);
     Ok(RunResult { exit_code: outcome.exit_code, cancelled: outcome.cancelled, still_installed })
 }
@@ -478,6 +460,7 @@ fn uninstall_run(state: State, id: String, modify: bool, quiet: bool) -> CmdResu
 #[tauri::command]
 fn uninstall_cancel(state: State) {
     state.cancel.store(true, Ordering::Relaxed);
+    state.elevated.cancel();
 }
 
 /// For each program, whether it can be uninstalled without any window appearing.
@@ -534,14 +517,19 @@ fn upgrade_run(app: tauri::AppHandle, state: State, updates: Vec<updates::Update
     let mut results = Vec::new();
     for update in updates {
         let id = update.id.clone();
-        let (ok, message) = match updates::upgrade_command(&update) {
-            None => (false, "no upgrade command for this package".to_string()),
-            Some(command) => match uninstall::run(&command, &state.cancel) {
-                Ok(outcome) if outcome.cancelled => (false, "cancelled".to_string()),
-                Ok(outcome) if outcome.exit_code == 0 => (true, String::new()),
-                Ok(outcome) => (false, format!("exit code {}", outcome.exit_code)),
-                Err(e) => (false, err(e)),
-            },
+        let outcome = if worker::upgrade_needs_admin(&update) && !elevation::is_elevated() {
+            state.elevated.run::<uninstall::Outcome>(Job::Upgrade { update }, &mut |_| {})
+        } else {
+            match updates::upgrade_command(&update) {
+                None => Err("no upgrade command for this package".to_string()),
+                Some(command) => uninstall::run(&command, &state.cancel).map_err(err),
+            }
+        };
+        let (ok, message) = match outcome {
+            Ok(outcome) if outcome.cancelled => (false, "cancelled".to_string()),
+            Ok(outcome) if outcome.exit_code == 0 => (true, String::new()),
+            Ok(outcome) => (false, format!("exit code {}", outcome.exit_code)),
+            Err(e) => (false, e),
         };
         let cancelled = message == "cancelled";
         let result = UpgradeResult { id, ok, message };
@@ -607,63 +595,77 @@ fn kill_processes(state: State, ids: Vec<String>, pids: Vec<u32>) -> CmdResult<V
     let dirs: Vec<_> =
         known(&state, &ids)?.iter().filter_map(|app| scan::program_folder(app, &installed, &roots)).collect();
     // Each pid is re-checked against the programs' folders; a pid from anywhere else is refused.
-    Ok(pids
-        .iter()
-        .filter_map(|&pid| {
-            let results: Vec<_> = dirs.iter().map(|dir| procs::kill(pid, dir)).collect();
-            if results.iter().any(Result::is_ok) { None } else { Some(format!("{pid}: could not be terminated")) }
-        })
-        .collect())
-}
-
-/// Registry keys that the recordings of `ids` show those programs created.
-fn recorded_keys(ids: &[String]) -> Vec<String> {
-    ids.iter()
-        .filter_map(|id| traced::load(id))
-        .flat_map(|r| r.items)
-        .filter_map(|item| match item {
-            Target::RegKey { key } => Some(key),
-            _ => None,
-        })
-        .collect()
-}
-
-fn remove(label: &str, ids: &[String], apps: &[App], targets: &[Target]) -> CmdResult<Report> {
-    let installed = inventory::list_full().apps;
-    let removing: Vec<&str> = ids.iter().map(String::as_str).collect();
-    let others = scan::other_program_dirs(&removing, &installed);
-    // Keys this program's recording or its rules name get the wider key check; from the cache
-    // only, so that what may be removed is exactly what the scan could have offered.
-    let mut keys = recorded_keys(ids);
-    keys.extend(apps.iter().flat_map(|a| rules::keys(&rules::cached(a))));
-    let report = ops::remove(label, targets, &Roots::from_system(), &others, &keys).map_err(err)?;
-    // A recording describes an installation that is now gone. Checked after the removal,
-    // which is what takes the program's entry off the list.
-    let still_installed = inventory::list().apps;
-    for id in ids.iter().filter(|id| !still_installed.iter().any(|a| &a.id == *id)) {
-        let _ = traced::forget(id);
+    let refused: Vec<u32> = pids.iter().copied().filter(|&pid| !dirs.iter().any(|dir| procs::kill(pid, dir).is_ok())).collect();
+    if refused.is_empty() {
+        return Ok(Vec::new());
     }
+    // Processes of another account, or elevated ones: the administrator side checks and ends them.
+    let still_running: Vec<u32> = refused.into_iter().filter(|&pid| dirs.iter().any(|dir| procs::running_in(dir).iter().any(|p| p.pid == pid))).collect();
+    if still_running.is_empty() || elevation::is_elevated() {
+        return Ok(still_running.iter().map(|pid| format!("{pid}: could not be terminated")).collect());
+    }
+    state.elevated.run(Job::Kill { app_ids: ids, pids: still_running }, &mut |_| {})
+}
+
+/// Removes `targets`: what lies in the user's own profile and `HKEY_CURRENT_USER` here, into the user's
+/// store; the rest with administrator rights, into the machine store. One report for both, in the order of
+/// `targets`.
+fn remove(state: &AppState, label: &str, ids: &[String], apps: &[App], targets: &[Target], permanent: bool) -> CmdResult<Report> {
+    let roots = Roots::from_system();
+    let (mine, machine) = if elevation::is_elevated() { (Vec::new(), targets.to_vec()) } else { ops::split_by_scope(targets, &roots) };
+    let user_report = if mine.is_empty() {
+        None
+    } else {
+        let installed = inventory::list_full().apps;
+        let removing: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let others = scan::other_program_dirs(&removing, &installed);
+        // Keys this program's recording or its rules name get the wider key check; from the cache only, so
+        // that what may be removed is exactly what the scan could have offered.
+        let mut keys = worker::recorded_keys(ids);
+        keys.extend(apps.iter().flat_map(|a| rules::keys(&rules::cached(a))));
+        let mut report = ops::remove_in(Scope::User, label, &mine, &roots, &others, &keys).map_err(err)?;
+        if permanent {
+            ops::make_permanent(&mut report);
+        }
+        Some(report)
+    };
+    // The administrator side also drops the recordings of programs that are now gone; with no machine items
+    // it is only asked when there is such a recording.
+    let gone_with_record = || {
+        let installed = inventory::list().apps;
+        ids.iter().any(|id| !installed.iter().any(|a| &a.id == id) && traced::load(id).is_some())
+    };
+    let machine_report = if !machine.is_empty() || gone_with_record() {
+        let job = Job::Remove {
+            label: label.into(),
+            ids: ids.to_vec(),
+            rule_names: apps.iter().map(|a| a.name.clone()).collect(),
+            targets: machine,
+            permanent,
+        };
+        match state.elevated.run::<Report>(job, &mut |_| {}) {
+            Ok(report) => Some(report),
+            // What needed an administrator stays, and says why; what was the user's is done.
+            Err(reason) => Some(Report {
+                log: ops::split_by_scope(targets, &roots)
+                    .1
+                    .into_iter()
+                    .map(|target| ops::LogEntry { target, ok: false, message: reason.clone() })
+                    .collect(),
+                ..Report::default()
+            }),
+        }
+    } else {
+        None
+    };
+    let (report, _) = ops::merge_reports(targets, user_report, machine_report);
     Ok(report)
 }
 
 #[tauri::command(async)]
 fn remove_leftovers(state: State, label: String, ids: Vec<String>, targets: Vec<Target>, permanent: bool) -> CmdResult<Report> {
     let apps = known(&state, &ids)?;
-    let mut report = remove(&label, &ids, &apps, &targets)?;
-    // Removal always goes through quarantine, which is where the safety checks and the handling of
-    // files in use live; "permanent" empties the batch straight after. Not when files wait for a
-    // restart: they arrive in quarantine after it, and without their batch nothing would clear them.
-    if permanent
-        && report.pending_reboot.is_empty()
-        && let Some(batch) = report.batch.take()
-    {
-        match ops::purge(&batch) {
-            // Files still loaded by a running program go at the next restart.
-            Ok(at_restart) => report.pending_reboot = at_restart,
-            Err(_) => report.batch = Some(batch),
-        }
-    }
-    Ok(report)
+    remove(&state, &label, &ids, &apps, &targets, permanent)
 }
 
 /// Global leftover scan: no program is being removed, so every item must stand on its own
@@ -675,20 +677,28 @@ fn scan_orphans() -> CmdResult<orphans::Report> {
 }
 
 #[tauri::command(async)]
-fn remove_orphans(targets: Vec<Target>, permanent: bool) -> CmdResult<Report> {
-    let installed = inventory::list_full().apps;
-    let others = scan::other_program_dirs(&[], &installed);
-    let mut report = ops::remove("Leftover scan", &targets, &Roots::from_system(), &others, &[]).map_err(err)?;
-    if permanent
-        && report.pending_reboot.is_empty()
-        && let Some(batch) = report.batch.take()
-    {
-        match ops::purge(&batch) {
-            Ok(at_restart) => report.pending_reboot = at_restart,
-            Err(_) => report.batch = Some(batch),
+fn remove_orphans(state: State, targets: Vec<Target>, permanent: bool) -> CmdResult<Report> {
+    let roots = Roots::from_system();
+    let (mine, machine) = if elevation::is_elevated() { (Vec::new(), targets.clone()) } else { ops::split_by_scope(&targets, &roots) };
+    let user_report = if mine.is_empty() {
+        None
+    } else {
+        let others = scan::other_program_dirs(&[], &inventory::list_full().apps);
+        let mut report = ops::remove_in(Scope::User, "Leftover scan", &mine, &roots, &others, &[]).map_err(err)?;
+        if permanent {
+            ops::make_permanent(&mut report);
         }
-    }
-    Ok(report)
+        Some(report)
+    };
+    let machine_report = if machine.is_empty() {
+        None
+    } else {
+        Some(state.elevated.run::<Report>(Job::RemoveOrphans { targets: machine.clone(), permanent }, &mut |_| {}).unwrap_or_else(|reason| Report {
+            log: machine.into_iter().map(|target| ops::LogEntry { target, ok: false, message: reason.clone() }).collect(),
+            ..Report::default()
+        }))
+    };
+    Ok(ops::merge_reports(&targets, user_report, machine_report).0)
 }
 
 /// Removes only the entries from the installed-programs list, nothing else.
@@ -699,7 +709,7 @@ fn remove_entries(state: State, label: String, ids: Vec<String>) -> CmdResult<Re
         .filter(|a| !a.reg_path.is_empty())
         .map(|a| Target::RegKey { key: a.reg_path.clone() })
         .collect();
-    remove(&label, &ids, &[], &targets)
+    remove(&state, &label, &ids, &[], &targets, false)
 }
 
 #[tauri::command(async)]
@@ -707,22 +717,41 @@ fn quarantine_list() -> Vec<BatchInfo> {
     ops::list()
 }
 
+/// Whether work on batch `id` needs the administrator side.
+fn batch_needs_admin(id: &str) -> CmdResult<bool> {
+    let store = ops::Store::of(id).ok_or("invalid batch id")?;
+    Ok(store.needs_admin() && !elevation::is_elevated())
+}
+
 #[tauri::command(async)]
-fn quarantine_restore(id: String) -> CmdResult<Vec<String>> {
+fn quarantine_restore(state: State, id: String) -> CmdResult<Vec<String>> {
+    if batch_needs_admin(&id)? {
+        return state.elevated.run(Job::Restore { batch: id }, &mut |_| {});
+    }
     ops::restore(&id).map_err(err)
 }
 
 /// Returns the files that are in use and will be deleted at the next restart.
 #[tauri::command(async)]
-fn quarantine_purge(id: String) -> CmdResult<Vec<String>> {
+fn quarantine_purge(state: State, id: String) -> CmdResult<Vec<String>> {
+    if batch_needs_admin(&id)? {
+        return state.elevated.run(Job::Purge { batch: id }, &mut |_| {});
+    }
     ops::purge(&id).map_err(err)
 }
 
-/// Drops quarantine batches older than `days`. The retention period is the user's choice,
-/// so the window asks for this once its preferences are loaded.
+/// Drops quarantine batches older than `days`. The retention period is the user's choice, so the window
+/// asks for this once its preferences are loaded. The user's own batches go now; the machine's whenever
+/// administrator rights are at hand anyway (no UAC prompt just for housekeeping).
 #[tauri::command(async)]
-fn quarantine_purge_old(days: u64) -> usize {
-    ops::purge_older_than(days)
+fn quarantine_purge_old(state: State, days: Option<u64>) -> usize {
+    state.elevated.set_keep_days(days);
+    let Some(days) = days else { return 0 };
+    let mut dropped = ops::purge_older_than(days);
+    if state.elevated.connected() {
+        dropped += state.elevated.run::<usize>(Job::PurgeExpired { days }, &mut |_| {}).unwrap_or(0);
+    }
+    dropped
 }
 
 #[tauri::command(async)]
@@ -747,17 +776,26 @@ fn startup_list(state: State) -> CmdResult<Vec<startup::Item>> {
 }
 
 #[tauri::command(async)]
-fn startup_set_enabled(source: startup::Source, name: String, enabled: bool) -> CmdResult {
+fn startup_set_enabled(state: State, source: startup::Source, name: String, enabled: bool) -> CmdResult {
+    if worker::startup_needs_admin(source) && !elevation::is_elevated() {
+        return state.elevated.run(Job::StartupEnable { source, name, enabled }, &mut |_| {});
+    }
     startup::set_enabled(source, &name, enabled, &Roots::from_system()).map_err(err)
 }
 
 #[tauri::command(async)]
-fn startup_delete(source: startup::Source, name: String) -> CmdResult {
+fn startup_delete(state: State, source: startup::Source, name: String) -> CmdResult {
+    if worker::startup_needs_admin(source) && !elevation::is_elevated() {
+        return state.elevated.run(Job::StartupDelete { source, name }, &mut |_| {});
+    }
     startup::delete(source, &name, &Roots::from_system()).map_err(err)
 }
 
 #[tauri::command(async)]
-fn startup_add(to: startup::AddTo, name: String, exe: String, arguments: String) -> CmdResult {
+fn startup_add(state: State, to: startup::AddTo, name: String, exe: String, arguments: String) -> CmdResult {
+    if worker::startup_add_needs_admin(to) && !elevation::is_elevated() {
+        return state.elevated.run(Job::StartupAdd { to, name, exe, arguments }, &mut |_| {});
+    }
     startup::add(to, &name, &exe, &arguments, &Roots::from_system()).map_err(err)
 }
 
@@ -828,6 +866,11 @@ fn save_window(window: &tauri::Window) {
 }
 
 fn main() {
+    // The elevated helper: no window, no single-instance hand-over; it only serves the window that started it.
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some(worker::SWITCH) {
+        std::process::exit(worker::serve(&args[2..]));
+    }
     if rid_core::paths::is_portable() {
         // The browser engine's profile stays beside the program too. Safe: no other thread exists yet.
         unsafe { std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", rid_core::paths::data_dir().join("webview")) };
@@ -869,6 +912,7 @@ fn main() {
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
                 save_window(window);
+                window.state::<AppState>().elevated.close();
             }
         })
         .manage(AppState { prefetch: Mutex::new(Some(std::thread::spawn(inventory::list))), ..AppState::default() })
@@ -876,6 +920,9 @@ fn main() {
             // The window is created hidden and shown here in the theme's own colour, so
             // nothing white is on screen while the page loads.
             if let Some(window) = app.get_webview_window("main") {
+                if let Ok(hwnd) = window.hwnd() {
+                    app.state::<AppState>().elevated.set_parent(hwnd.0 as isize);
+                }
                 restore_window(&window);
                 let dark = match read_prefs().get("theme").and_then(Value::as_str) {
                     Some("dark") => true,

@@ -19,7 +19,7 @@ struct Token(HANDLE);
 
 impl Drop for Token {
     fn drop(&mut self) {
-        // SAFETY: the handle came from OpenProcessToken and is closed once.
+        // SAFETY: the handle came from OpenProcess or OpenProcessToken and is closed once.
         unsafe {
             let _ = CloseHandle(self.0);
         }
@@ -48,7 +48,51 @@ pub fn is_elevated() -> bool {
 
 /// The SID of the account this process runs as, in `S-1-5-21-...` form.
 pub fn own_sid() -> io::Result<String> {
-    let token = own_token()?;
+    sid_of_token(&own_token()?)
+}
+
+/// The SID of the account process `pid` runs as.
+pub fn sid_of_process(pid: u32) -> io::Result<String> {
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: both handles are closed by the guards below.
+    unsafe {
+        let process = Token(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map_err(io::Error::other)?);
+        let mut token = HANDLE::default();
+        OpenProcessToken(process.0, TOKEN_QUERY, &mut token).map_err(io::Error::other)?;
+        sid_of_token(&Token(token))
+    }
+}
+
+/// The profile folder Windows has on record for the account `sid`.
+pub fn profile_of(sid: &str) -> io::Result<PathBuf> {
+    if !User::valid_sid(sid) {
+        return Err(io::Error::other("not a valid user SID"));
+    }
+    let key = winreg::RegKey::predef(winreg::enums::HKEY_LOCAL_MACHINE)
+        .open_subkey(format!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\{sid}"))?;
+    let raw: String = key.get_value("ProfileImagePath")?;
+    // Stored as REG_EXPAND_SZ, usually `%SystemDrive%\Users\name`.
+    let mut out = String::new();
+    let mut rest = raw.as_str();
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        match after.find('%') {
+            Some(end) => {
+                out.push_str(&std::env::var(&after[..end]).unwrap_or_default());
+                rest = &after[end + 1..];
+            }
+            None => {
+                out.push_str(&rest[start..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    Ok(PathBuf::from(out))
+}
+
+fn sid_of_token(token: &Token) -> io::Result<String> {
     let mut len = 0;
     // SAFETY: the first call only asks for the size; the second fills a buffer of that size, whose
     // TOKEN_USER points into the same buffer. The string from ConvertSidToStringSidW is freed here.
@@ -137,6 +181,38 @@ pub fn hkcu_create(path: &str, flags: u32) -> io::Result<winreg::RegKey> {
     hive.create_subkey_with_flags(format!("{prefix}{path}"), flags).map(|(k, _)| k)
 }
 
+/// `DOMAIN\\name` of the user this process works for, as the Task Scheduler wants it.
+pub fn acting_account() -> io::Result<String> {
+    let Some(user) = acting_for() else {
+        return Ok(format!(
+            "{}\\{}",
+            std::env::var("USERDOMAIN").unwrap_or_default(),
+            std::env::var("USERNAME").map_err(io::Error::other)?
+        ));
+    };
+    account_of(&user.sid)
+}
+
+/// Looks up the account name of a SID.
+pub fn account_of(sid: &str) -> io::Result<String> {
+    use windows::Win32::Security::Authorization::ConvertStringSidToSidW;
+    use windows::Win32::Security::{LookupAccountSidW, PSID, SID_NAME_USE};
+    use windows::core::HSTRING;
+    let mut psid = PSID::default();
+    // SAFETY: `psid` receives a LocalAlloc'd SID, freed below; the name buffers are sized as passed.
+    unsafe {
+        ConvertStringSidToSidW(&HSTRING::from(sid), &mut psid).map_err(io::Error::other)?;
+        let mut name = vec![0u16; 256];
+        let mut domain = vec![0u16; 256];
+        let (mut n, mut d) = (name.len() as u32, domain.len() as u32);
+        let mut kind = SID_NAME_USE::default();
+        let found = LookupAccountSidW(None, psid, Some(PWSTR(name.as_mut_ptr())), &mut n, Some(PWSTR(domain.as_mut_ptr())), &mut d, &mut kind);
+        LocalFree(Some(HLOCAL(psid.0)));
+        found.map_err(io::Error::other)?;
+        Ok(format!("{}\\{}", String::from_utf16_lossy(&domain[..d as usize]), String::from_utf16_lossy(&name[..n as usize])))
+    }
+}
+
 /// A process id's executable, for checking who is on the other end of a pipe.
 pub fn image_of(pid: u32) -> Option<PathBuf> {
     crate::procs::image_path(pid).map(PathBuf::from)
@@ -153,6 +229,11 @@ mod tests {
         let user = User::current().unwrap();
         assert!(user.profile.is_dir());
         assert!(user.local.starts_with(&user.profile));
+        assert_eq!(sid_of_process(std::process::id()).unwrap(), sid);
+        let recorded = crate::safety::norm(&profile_of(&sid).unwrap());
+        assert_eq!(recorded, crate::safety::norm(&user.profile));
+        let name = account_of(&sid).unwrap();
+        assert!(name.contains('\\'), "{name}");
     }
 
     #[test]

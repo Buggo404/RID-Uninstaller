@@ -19,7 +19,7 @@ use windows::core::{HSTRING, PWSTR};
 
 use crate::inventory::App;
 
-#[derive(serde::Serialize, Debug, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize, Debug, PartialEq, Eq)]
 pub struct Outcome {
     pub exit_code: u32,
     pub cancelled: bool,

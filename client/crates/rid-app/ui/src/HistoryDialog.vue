@@ -35,7 +35,7 @@ const restore = (b: BatchInfo) =>
   });
 
 /** Files a running program has loaded are deleted by Windows at the next restart; the user is told which. */
-const inUse = (files: string[]) => files.length && notify(`\n\n`);
+const inUse = (files: string[]) => files.length && notify(`${t("hist.inUse")}\n\n${files.join("\n")}`);
 
 const purge = (b: BatchInfo) =>
   act(async () => {
@@ -64,6 +64,7 @@ onMounted(() => {
       <li v-for="b in batches" :key="b.id">
         <div>
           <strong>{{ b.label }}</strong>
+          <span class="store-badge" :class="b.store" :title="t(`hist.store.${b.store}Tip`)">{{ t(`hist.store.${b.store}`) }}</span>
           <div class="note">{{ when(b) }} · {{ t("hist.info", b.items, formatSize(b.size_kb) || "0 KB") }}</div>
         </div>
         <button type="button" class="btn" :disabled="busy" @click="restore(b)">{{ t("hist.restore") }}</button>

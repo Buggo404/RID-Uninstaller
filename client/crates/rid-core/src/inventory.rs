@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
 const UNINSTALL_WOW: &str = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
 
-#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Category {
     #[default]
@@ -46,7 +46,7 @@ pub enum Source {
     Vcpkg,
 }
 
-#[derive(Serialize, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct App {
     /// Stable across runs: `HKLM:64:<key>`, `HKCU:32:<key>`, `APPX:<package full name>`,
     /// `STEAM:<app id>`, `SCOOP:<name>` or `CHOCO:<package id>`.

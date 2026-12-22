@@ -317,7 +317,11 @@ fn confirm(question: &str, opts: &Options) -> Result<(), Failure> {
 fn remove(app: &App, targets: &[Target], opts: &Options, out: &mut Map<String, Value>) -> Result<(), Failure> {
     let installed = inventory::list_full().apps;
     let others = scan::other_program_dirs(&[&app.id], &installed);
-    let report = ops::remove(&app.name, targets, &Roots::from_system(), &others, &[]).map_err(|e| e.to_string())?;
+    // Elevated, everything is recorded in the machine store; otherwise only what is the user's own can be
+    // removed (and is recorded in theirs), and the rest is reported as needing an administrator.
+    let roots = Roots::from_system();
+    let scope = if rid_core::elevation::is_elevated() { rid_core::paths::Scope::Machine } else { rid_core::paths::Scope::User };
+    let report = ops::remove_in(scope, &app.name, targets, &roots, &others, &[]).map_err(|e| e.to_string())?;
     for entry in &report.log {
         say!(opts.json, "  {} {}  ({})", if entry.ok { "ok    " } else { "FAILED" }, describe(&entry.target), entry.message);
     }

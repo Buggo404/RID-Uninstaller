@@ -691,6 +691,22 @@ input:is([type="checkbox"], [type="radio"]):disabled {
   list-style: none;
 }
 
+.store-badge {
+  display: inline-block;
+  margin-inline-start: 8px;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  vertical-align: 1px;
+}
+
+.store-badge.legacy {
+  border-color: var(--warn, #c79100);
+  color: var(--warn, #c79100);
+}
+
 .batches li {
   display: grid;
   grid-template-columns: 1fr auto auto;

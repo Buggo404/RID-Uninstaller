@@ -1,12 +1,8 @@
 //! Turns the kernel's names into the ones users know: `\Device\HarddiskVolume3\x` to `C:\x`,
 //! `\REGISTRY\MACHINE\x` to `HKLM\x`.
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
-use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
-use windows::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
 use windows::Win32::Storage::FileSystem::QueryDosDeviceW;
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-use windows::core::{HSTRING, PWSTR};
+use windows::core::HSTRING;
 
 pub struct Names {
     /// (device prefix in lower case, drive like `C:`)
@@ -15,27 +11,12 @@ pub struct Names {
     sid: String,
 }
 
-/// SID of the user this process runs as: the name of its hive under `\REGISTRY\USER`.
+/// SID of the user this process works for: the name of their hive under `\REGISTRY\USER`. In an elevated
+/// helper that is the user who asked, not the administrator account it may run as.
 fn current_sid() -> String {
-    // SAFETY: the token handle is closed below; the buffer is sized by the first call and
-    // outlives the SID pointer read from it; the SID string is freed with LocalFree.
-    unsafe {
-        let mut token = HANDLE::default();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
-            return String::new();
-        }
-        let mut needed = 0u32;
-        let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
-        let mut buf = vec![0u8; needed as usize];
-        let got = GetTokenInformation(token, TokenUser, Some(buf.as_mut_ptr().cast()), needed, &mut needed);
-        let _ = CloseHandle(token);
-        let mut text = PWSTR::null();
-        if got.is_err() || ConvertSidToStringSidW((*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid, &mut text).is_err() {
-            return String::new();
-        }
-        let sid = text.to_string().unwrap_or_default();
-        let _ = LocalFree(Some(HLOCAL(text.as_ptr().cast())));
-        sid
+    match crate::elevation::acting_for() {
+        Some(user) => user.sid.clone(),
+        None => crate::elevation::own_sid().unwrap_or_default(),
     }
 }
 

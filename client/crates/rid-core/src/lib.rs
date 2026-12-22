@@ -34,3 +34,4 @@ pub mod traced;
 mod testutil;
 pub mod uninstall;
 pub mod updates;
+pub mod worker;

@@ -455,6 +455,15 @@ const en = {
   "gs.keysMove": "to move",
   "gs.keysOpen": "to show",
   "gs.keysClose": "to close",
+  "hist.store.user": "Yours",
+  "hist.store.machine": "Administrator",
+  "hist.store.legacy": "Earlier version",
+  "hist.store.userTip": "Removed from your own folders and registry; restoring needs no administrator rights.",
+  "hist.store.machineTip": "Kept where only administrators can write; restoring or deleting asks for administrator rights.",
+  "hist.store.legacyTip": "Recorded by a portable copy of version 0.2 or earlier, in a folder others could change. Only files are restored; registry entries must be restored by hand. Never deleted automatically.",
+  "hist.inUse": "These files are in use and will be deleted when Windows restarts:",
+  "err.declined": "Administrator rights were not granted, so this was not done.",
+  "err.needsAdmin": "needs administrator rights",
 };
 
 const zh: Record<keyof typeof en, string> = {
@@ -911,6 +920,15 @@ const zh: Record<keyof typeof en, string> = {
   "gs.keysMove": "选择",
   "gs.keysOpen": "定位",
   "gs.keysClose": "关闭",
+  "hist.store.user": "个人",
+  "hist.store.machine": "管理员",
+  "hist.store.legacy": "旧版本",
+  "hist.store.userTip": "从你自己的文件夹和注册表中移除，还原无需管理员权限。",
+  "hist.store.machineTip": "保存在仅管理员可写的位置，还原或删除时会请求管理员权限。",
+  "hist.store.legacyTip": "由 0.2 或更早版本的便携版记录，保存在他人可修改的文件夹中。只还原文件，注册表项需手动还原。不会被自动清理。",
+  "hist.inUse": "以下文件正在使用中，将在重启 Windows 后删除：",
+  "err.declined": "未获得管理员权限，此操作未执行。",
+  "err.needsAdmin": "需要管理员权限",
 };
 
 const pt: Record<keyof typeof en, string> = {
@@ -1367,6 +1385,15 @@ const pt: Record<keyof typeof en, string> = {
   "gs.keysMove": "mover",
   "gs.keysOpen": "mostrar",
   "gs.keysClose": "fechar",
+  "hist.store.user": "Seu",
+  "hist.store.machine": "Administrador",
+  "hist.store.legacy": "Versão anterior",
+  "hist.store.userTip": "Removido das suas próprias pastas e registro; restaurar não exige direitos de administrador.",
+  "hist.store.machineTip": "Guardado onde só administradores podem gravar; restaurar ou excluir pede direitos de administrador.",
+  "hist.store.legacyTip": "Registrado por uma cópia portátil da versão 0.2 ou anterior, numa pasta que outros podiam alterar. Só os arquivos são restaurados; entradas do registro devem ser restauradas manualmente. Nunca é excluído automaticamente.",
+  "hist.inUse": "Estes arquivos estão em uso e serão excluídos quando o Windows reiniciar:",
+  "err.declined": "Os direitos de administrador não foram concedidos; nada foi feito.",
+  "err.needsAdmin": "requer direitos de administrador",
 };
 
 const es: Record<keyof typeof en, string> = {
@@ -1823,6 +1850,15 @@ const es: Record<keyof typeof en, string> = {
   "gs.keysMove": "mover",
   "gs.keysOpen": "mostrar",
   "gs.keysClose": "cerrar",
+  "hist.store.user": "Tuyo",
+  "hist.store.machine": "Administrador",
+  "hist.store.legacy": "Versión anterior",
+  "hist.store.userTip": "Eliminado de tus propias carpetas y registro; restaurar no requiere derechos de administrador.",
+  "hist.store.machineTip": "Guardado donde solo los administradores pueden escribir; restaurar o eliminar pide derechos de administrador.",
+  "hist.store.legacyTip": "Registrado por una copia portátil de la versión 0.2 o anterior, en una carpeta que otros podían cambiar. Solo se restauran los archivos; las entradas del registro deben restaurarse a mano. Nunca se elimina automáticamente.",
+  "hist.inUse": "Estos archivos están en uso y se eliminarán cuando Windows se reinicie:",
+  "err.declined": "No se concedieron derechos de administrador; no se hizo nada.",
+  "err.needsAdmin": "requiere derechos de administrador",
 };
 
 const ru: Record<keyof typeof en, string> = {
@@ -2279,6 +2315,15 @@ const ru: Record<keyof typeof en, string> = {
   "gs.keysMove": "выбор",
   "gs.keysOpen": "показать",
   "gs.keysClose": "закрыть",
+  "hist.store.user": "Ваше",
+  "hist.store.machine": "Администратор",
+  "hist.store.legacy": "Прежняя версия",
+  "hist.store.userTip": "Удалено из ваших папок и реестра; для восстановления права администратора не нужны.",
+  "hist.store.machineTip": "Хранится там, куда могут писать только администраторы; восстановление или удаление запросит права администратора.",
+  "hist.store.legacyTip": "Записано портативной копией версии 0.2 или ранее, в папке, которую могли изменить другие. Восстанавливаются только файлы; записи реестра нужно восстановить вручную. Никогда не удаляется автоматически.",
+  "hist.inUse": "Эти файлы используются и будут удалены после перезапуска Windows:",
+  "err.declined": "Права администратора не предоставлены, действие не выполнено.",
+  "err.needsAdmin": "требуются права администратора",
 };
 
 export type MsgKey = keyof typeof en;

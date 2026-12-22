@@ -2,7 +2,7 @@
 import { save } from "@tauri-apps/plugin-dialog";
 import { computed, onMounted, ref } from "vue";
 import { report as showError } from "./actions";
-import { type App, type Leftover, type Proc, type Report, api, appIcon, formatSize, targetText } from "./api";
+import { type App, type Leftover, type Proc, type Report, api, appIcon, formatSize, localMessage, targetText } from "./api";
 import { t } from "./i18n";
 import { prefs } from "./prefs";
 import type { JobMode } from "./store";
@@ -291,7 +291,7 @@ onMounted(() =>
         <div v-if="failures.length" class="notice" role="alert">
           <p>{{ t("wiz.doneFailed", failures.length) }}</p>
           <ul>
-            <li v-for="(f, i) in failures" :key="i">{{ targetText(f.target) }}: {{ f.message }}</li>
+            <li v-for="(f, i) in failures" :key="i">{{ targetText(f.target) }}: {{ localMessage(f.message) }}</li>
           </ul>
         </div>
         <div v-if="result.pending_reboot.length" class="notice">

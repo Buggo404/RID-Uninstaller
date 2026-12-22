@@ -1,5 +1,5 @@
 import { computed } from "vue";
-import { type App, api, appIcon } from "./api";
+import { type App, api, appIcon, localMessage } from "./api";
 import { t } from "./i18n";
 import type { MenuItem } from "./MenuList.vue";
 import { current, refresh, selection, start, tracedView, tracing, upgradeJob, upgradeOf, upgradePackages } from "./store";
@@ -9,7 +9,7 @@ export const canUninstall = (a: App) => a.category === "store" || a.uninstall_st
 
 /** Backend failures are shown, never swallowed: a jump that silently does nothing looks like a hang. */
 export function report(e: unknown) {
-  notify(String(e));
+  notify(localMessage(String(e)));
 }
 
 export const jump = {

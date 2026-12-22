@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { report } from "./actions";
-import { type Orphan, type OrphanCategory, type Report, api, formatSize, targetText } from "./api";
+import { type Orphan, type OrphanCategory, type Report, api, formatSize, localMessage, targetText } from "./api";
 import { type MsgKey, t } from "./i18n";
 import { prefs } from "./prefs";
 import { filter, leftovers, orphanCategories, orphanChecked, refresh, refreshOrphans, spotlight } from "./store";
@@ -266,7 +266,7 @@ onMounted(() => {
         <div v-if="failures.length" class="notice" role="alert">
           <p>{{ t("wiz.doneFailed", failures.length) }}</p>
           <ul>
-            <li v-for="(f, i) in failures" :key="i">{{ targetText(f.target) }}: {{ f.message }}</li>
+            <li v-for="(f, i) in failures" :key="i">{{ targetText(f.target) }}: {{ localMessage(f.message) }}</li>
           </ul>
         </div>
         <div v-if="resultReport.pending_reboot.length" class="notice">
