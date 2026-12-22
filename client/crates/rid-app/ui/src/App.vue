@@ -44,8 +44,10 @@ import {
   upgrades,
   view,
 } from "./store";
+import { checkOwnUpdate, downloadOwnUpdate, installOwnUpdate, own } from "./selfUpdate";
 import StartupView from "./StartupView.vue";
 import TraceDialog from "./TraceDialog.vue";
+import UpdateDialog from "./UpdateDialog.vue";
 import UpdatesView from "./UpdatesView.vue";
 import { asking, confirmBox, menu, notify, prompt, showMenu } from "./ui";
 import logo from "../../icons/128x128.png";
@@ -214,35 +216,26 @@ const menus = computed<{ label: string; items: MenuItem[] }[]>(() => [
 ]);
 
 const version = ref("");
-const update = ref<Awaited<ReturnType<typeof api.checkUpdate>>>(null);
-
-const updating = ref(false);
-
-async function installUpdate() {
-  if (updating.value) return;
-  updating.value = true;
-  await api.installUpdate().catch(report);
-  updating.value = false;
-}
-
-async function openUpdate() {
-  const found = update.value;
-  if (found && (await confirmBox(t(found.portable ? "upd.portable" : "upd.found", found.version, found.notes).replace(/\n{3,}/, "\n\n")))) installUpdate();
-}
-
 /** `manual`: the user asked, so every outcome is reported; the check at start stays silent unless there is news. */
 async function checkUpdate(manual: boolean) {
   try {
-    update.value = await api.checkUpdate();
+    await checkOwnUpdate();
   } catch (e) {
     if (manual) report(e);
     return;
   }
-  // The portable edition only opens the download page, which must not happen unasked at every start.
-  if (!manual) return void (update.value && !update.value.portable && prefs.autoUpdate && installUpdate());
-  if (update.value) openUpdate();
-  else notify(t("upd.latest", version.value));
+  const found = own.release;
+  if (manual) return void (found ? (own.open = true) : notify(t("upd.latest", version.value)));
+  if (!found || found.manual || found.failed || !prefs.autoUpdate) return;
+  // The window closes for the installation, so not while something is being done in it.
+  if ((await downloadOwnUpdate()) && !occupied()) await installOwnUpdate();
 }
+
+const ownUpdateText = computed(() => {
+  if (!own.release) return "";
+  if (own.phase === "downloading") return own.meter.progress ? t("upd.navDownload", Math.floor((own.meter.progress.done * 100) / own.meter.progress.total)) : t("upd.busy");
+  return own.phase === "installing" ? t("upd.busy") : own.phase === "ready" ? t("upd.navReady", own.release.version) : t("upd.nav", own.release.version);
+});
 
 const counts = computed(() => Object.fromEntries(categories.map((c) => [c.id, inv.value.apps.filter((a) => a.category === c.id).length])));
 const moreItems = computed<MenuItem[]>(() => menus.value.map((m) => ({ label: m.label, children: m.items, disabled: !m.items.length })));
@@ -283,7 +276,13 @@ async function reload() {
   }
 }
 /** Labels are hidden while the sidebar is collapsed; they are offered as tooltips instead. */
-const tip = (label: string) => (prefs.sidebar ? undefined : label);
+/** In a narrow window the sidebar is a strip of icons whatever is preferred: open, it would leave no room for the
+ *  list, nor for the window's own buttons. */
+const narrowQuery = matchMedia("(max-width: 760px)");
+const narrow = ref(narrowQuery.matches);
+narrowQuery.addEventListener("change", (e) => (narrow.value = e.matches));
+const sidebarOpen = computed(() => prefs.sidebar && !narrow.value);
+const tip = (label: string) => (sidebarOpen.value ? undefined : label);
 const recentLabel = computed(() => t("cat.recent", "").replace(/\s*[(（].*$/, ""));
 const startupGroups: StartupGroup[] = ["all", "registry", "folder", "tasks", "store"];
 watch(view, () => (filter.value = ""));
@@ -421,14 +420,23 @@ onMounted(() => {
   void win.onResized(sized);
   sized();
   api.appVersion().then((v) => (version.value = v), console.error);
-  if (prefs.checkUpdates) checkUpdate(false);
+  // First of all the outcome of the last update: it also says that this version works.
+  api
+    .updateOutcome()
+    .then((outcome) => {
+      if (!outcome) return;
+      if (outcome[0] === "updated") own.updated = outcome[1];
+      else notify(t(outcome[0] === "rolled_back" ? "upd.rolledBack" : "upd.notInstalled", outcome[1]));
+    })
+    .catch(console.error)
+    .finally(() => prefs.checkUpdates && checkUpdate(false));
 });
 onUnmounted(() => removeEventListener("keydown", onKey));
 </script>
 
 <template>
   <div class="app" @click="(openMenu = false), (menu = null)">
-    <nav class="sidebar" :class="{ collapsed: !prefs.sidebar }">
+    <nav class="sidebar" :class="{ collapsed: !sidebarOpen }">
       <div class="brand" data-tauri-drag-region>
         <!-- The mark opens the menu too: it is all that is left of this row when the sidebar is collapsed. -->
         <button type="button" class="brand-mark" aria-haspopup="menu" :aria-expanded="openMenu" :aria-label="t('nav.menu')" :title="t('nav.menu')" @click.stop="openMenu = !openMenu">
@@ -502,10 +510,14 @@ onUnmounted(() => removeEventListener("keydown", onKey));
       </button>
 
       <span class="spacer"></span>
-      <button v-if="update" type="button" class="nav" :disabled="updating" :title="tip(t('upd.nav', update.version))" @click="openUpdate">
+      <button v-if="own.release" type="button" class="nav" :title="tip(ownUpdateText)" @click="own.open = true">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="glyphs.trace" /></svg>
-        <span class="nav-text">{{ updating ? t("upd.busy") : t("upd.nav", update.version) }}</span>
+        <span class="nav-text">{{ ownUpdateText }}</span>
         <span class="count"><i class="status-dot running"></i></span>
+      </button>
+      <button v-else-if="own.updated" type="button" class="nav" :title="tip(t('upd.navUpdated', own.updated))" @click="(own.updated = ''), api.openUrl(api.downloadsUrl).catch(report)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+        <span class="nav-text">{{ t("upd.navUpdated", own.updated) }}</span>
       </button>
       <div class="nav-pair">
         <button type="button" class="nav" :title="tip('GitHub')" @click="api.openUrl(api.repoUrl).catch(report)">
@@ -526,6 +538,7 @@ onUnmounted(() => removeEventListener("keydown", onKey));
     <div class="main">
       <header class="header" data-tauri-drag-region>
         <button
+          v-if="!narrow"
           type="button"
           class="icon-btn"
           :aria-expanded="prefs.sidebar"
@@ -616,6 +629,7 @@ onUnmounted(() => removeEventListener("keydown", onKey));
       </footer>
     </div>
 
+    <UpdateDialog v-if="own.open && own.release" @close="own.open = false" />
     <PrefsDialog v-if="showPrefs" @close="showPrefs = false" />
     <GlobalSearch ref="globalSearch" @page="searchPage" />
 

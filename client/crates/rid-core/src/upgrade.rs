@@ -461,7 +461,7 @@ fn redact_word(word: &str) -> String {
     let mut out = String::new();
     for (i, part) in word.split_inclusive(['?', '&', ';']).enumerate() {
         let (body, end) = match part.char_indices().next_back() {
-            Some((at, c)) if matches!(c, '?' | '&' | ';') => part.split_at(at),
+            Some((at, '?' | '&' | ';')) => part.split_at(at),
             _ => (part, ""),
         };
         match body.split_once('=') {

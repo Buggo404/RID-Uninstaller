@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import rateLimit from "@fastify/rate-limit";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
-import { ask, config, factsText, invalidRelease, invalidSettings, isFeature } from "./ai.ts";
+import { ask, cleanRelease, config, factsText, invalidRelease, invalidSettings, isFeature } from "./ai.ts";
 import { DEFAULT_PROMPTS, SAMPLES } from "./prompts.ts";
 import { type Admin, captchaPasses, changeCredentials, closeSession, cookieOf, ensureAdmin, invalidCredentials, newCaptcha, openSession, sessionAdmin, signIn } from "./auth.ts";
 import { answersToday, cachedAnswer, find, migrate, pool, programs, remove, replace, saveAnswer, setSetting, setting } from "./db.ts";
@@ -130,13 +130,13 @@ app.delete<{ Params: { key: string } }>("/v1/rules/:key", async (request, reply)
   return (await remove(request.params.key)) ? { ok: true } : reply.code(404).send({ error: "no rules for this program" });
 });
 
-app.put<{ Body: { version?: unknown; url?: unknown; notes?: unknown } }>("/v1/update", async (request, reply) => {
+app.put("/v1/update", async (request, reply) => {
   if (!(await mayManage(request))) return refuse(reply);
   const problem = invalidRelease(request.body);
   if (problem) return reply.code(400).send({ error: problem });
-  const { version, url, signature, notes = "" } = request.body as Record<string, string>;
-  await setSetting("release", { version, url, signature: signature.trim(), notes });
-  return { version };
+  const release = cleanRelease(request.body);
+  await setSetting("release", release);
+  return { version: release.version };
 });
 
 // The web interface's own requests. Nothing here may be cached or kept by a proxy.

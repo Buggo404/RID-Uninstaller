@@ -6,7 +6,6 @@
 //! helper it started (by process id, and the same program file), the helper that it is the window
 //! named on its command line. Neither trusts what the other sends beyond what it can check itself.
 
-use std::ffi::c_void;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::windows::io::{FromRawHandle, OwnedHandle};
@@ -160,7 +159,7 @@ impl Listener {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(&sddl, SDDL_REVISION_1, &mut descriptor, None).map_err(io::Error::other)?;
             let attributes = SECURITY_ATTRIBUTES {
                 nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-                lpSecurityDescriptor: descriptor.0 as *mut c_void,
+                lpSecurityDescriptor: descriptor.0,
                 bInheritHandle: false.into(),
             };
             let handle = CreateNamedPipeW(

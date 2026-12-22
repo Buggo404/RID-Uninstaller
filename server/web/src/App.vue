@@ -80,8 +80,21 @@ const saveAccount = () =>
 
 // Release
 
-const release = reactive({ version: "", url: "", signature: "", notes: "" });
-const publish = () => run(() => call("PUT", "/v1/update", release), "已发布");
+const noFile = () => ({ url: "", signature: "", sha256: "", size: "" });
+const release = reactive({ version: "", ...noFile(), notes: "", portable: noFile() });
+/** Fields left empty are not sent; without an address there is no portable edition. */
+const fileFields = ({ url, signature, sha256, size }) => ({ url, signature, ...(sha256 ? { sha256 } : {}), ...(size ? { size: Number(size) } : {}) });
+const publish = () =>
+  run(
+    () =>
+      call("PUT", "/v1/update", {
+        version: release.version,
+        ...fileFields(release),
+        notes: release.notes,
+        ...(release.portable.url ? { portable: fileFields(release.portable) } : {}),
+      }),
+    "已发布",
+  );
 
 // Rules: one per line, "kind path"
 
@@ -147,7 +160,8 @@ async function opened() {
   if (me.value.mustChange) return;
   await loadPrograms();
   await loadAi();
-  Object.assign(release, await call("GET", "/v1/update").catch(() => ({})));
+  const current = (await call("GET", "/v1/update").catch(() => null)) ?? {};
+  Object.assign(release, noFile(), current, { portable: { ...noFile(), ...current.portable } });
 }
 
 function show(name) {
@@ -265,6 +279,14 @@ onMounted(async () => {
       <input v-model.trim="release.version" class="input" placeholder="版本号（如 0.2.0）" pattern="\d+\.\d+\.\d+" required />
       <input v-model.trim="release.url" class="input" type="url" placeholder="安装包地址（https://…-setup.exe）" required />
       <textarea v-model.trim="release.signature" class="input short" spellcheck="false" placeholder="签名：安装包旁 .sig 文件的全部内容" required></textarea>
+      <input v-model.trim="release.sha256" class="input" spellcheck="false" placeholder="安装包 SHA-256（见 SHA256SUMS.txt）" pattern="[0-9a-fA-F]{64}" />
+      <input v-model.trim="release.size" class="input" inputmode="numeric" placeholder="安装包大小（字节）" pattern="[1-9][0-9]*" />
+      <input v-model.trim="release.portable.url" class="input" type="url" placeholder="便携版地址（https://…-portable.zip，留空则便携版只能手动下载）" />
+      <template v-if="release.portable.url">
+        <textarea v-model.trim="release.portable.signature" class="input short" spellcheck="false" placeholder="便携版签名：.zip.sig 文件的全部内容" required></textarea>
+        <input v-model.trim="release.portable.sha256" class="input" spellcheck="false" placeholder="便携版 SHA-256" pattern="[0-9a-fA-F]{64}" required />
+        <input v-model.trim="release.portable.size" class="input" inputmode="numeric" placeholder="便携版大小（字节）" pattern="[1-9][0-9]*" required />
+      </template>
       <textarea v-model="release.notes" class="input short" placeholder="更新说明"></textarea>
       <div class="row">
         <p v-if="error" class="error" role="alert">{{ error }}</p>

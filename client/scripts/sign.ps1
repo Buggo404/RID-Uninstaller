@@ -8,9 +8,9 @@
 # built, so the flow is  build.ps1 (once, to produce the binaries)  ->  sign.ps1 -Stage binaries
 # ->  pnpm tauri build (repackages the signed files)  ->  sign.ps1 -Stage installer.
 #
-# The installer stage also writes <installer>.sig with the updater key. Clients only accept an
-# update whose .sig matches the installer byte for byte, so it is made after the code signature;
-# its contents go into the release on the server's admin page.
+# The installer stage then collects the release into client\dist (dist.ps1): the installer, the portable
+# archive with the signed programs, and for both a .sig made with the updater key. Clients only accept an
+# update whose .sig matches the file byte for byte, so these are made after the code signatures.
 param(
     [Parameter(Mandatory)][string]$Thumbprint,
     [ValidateSet('binaries', 'installer')][string]$Stage = 'binaries',
@@ -24,11 +24,17 @@ $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\si
     Sort-Object FullName | Select-Object -Last 1
 if (-not $signtool) { throw 'signtool.exe not found; install the Windows SDK' }
 
-$files = if ($Stage -eq 'binaries') {
-    "$root\target\release\rid-app.exe", "$root\target\release\rid.exe"
-} else {
-    (Get-ChildItem "$root\target\release\bundle\nsis\*.exe").FullName
+$binaries = "$root\target\release\rid-app.exe", "$root\target\release\rid.exe"
+$version = (Get-Content "$root\crates\rid-app\tauri.conf.json" -Raw | ConvertFrom-Json).version
+$files = if ($Stage -eq 'binaries') { $binaries } else {
+    # They go into the portable archive as they are now.
+    foreach ($file in $binaries) {
+        & $signtool.FullName verify /pa $file
+        if ($LASTEXITCODE -ne 0) { throw "not signed, or changed since it was signed: $file" }
+    }
+    @(Get-ChildItem "$root\target\release\bundle\nsis\*_${version}_*-setup.exe").FullName
 }
+if (-not $files) { throw "no installer of version $version was built" }
 foreach ($file in $files) {
     if (-not (Test-Path $file)) { throw "not built yet: $file" }
     & $signtool.FullName sign /sha1 $Thumbprint /fd SHA256 /tr $TimestampUrl /td SHA256 /d 'Rid Uninstaller' $file
@@ -36,15 +42,5 @@ foreach ($file in $files) {
     & $signtool.FullName verify /pa $file
     if ($LASTEXITCODE -ne 0) { throw "signature does not verify: $file" }
 }
-if ($Stage -eq 'installer') {
-    $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ''
-    Push-Location "$root\crates\rid-app"
-    try {
-        foreach ($file in $files) {
-            pnpm tauri signer sign -f $UpdaterKey $file | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw "updater signature failed: $file" }
-            "update signature: $file.sig"
-        }
-    } finally { Pop-Location }
-}
-"signed $($files.Count) file(s)"
+if ($Stage -eq 'installer') { & "$PSScriptRoot\dist.ps1" -Out "$root\dist" -UpdaterKey $UpdaterKey }
+"signed $(@($files).Count) file(s)"

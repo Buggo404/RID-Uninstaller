@@ -90,7 +90,10 @@ export const finished = (t: Task) => t.state !== "waiting" && t.state !== "runni
 /** Back to the start for another try. */
 export const reset = (t: Task) => Object.assign(t, newTask({ id: t.id, name: t.name, installed: t.from, available: t.to }));
 
-function setProgress(task: Task, progress: Progress | null, now: number) {
+/** A download's progress and what is needed to tell its speed. */
+export type Meter = Pick<Task, "progress" | "speed" | "samples">;
+
+export function setProgress(task: Meter, progress: Progress | null, now: number) {
   // A download that is complete is over: what follows has no measure.
   if (!progress || progress.done >= progress.total) {
     Object.assign(task, { progress: null, speed: null, samples: [] });

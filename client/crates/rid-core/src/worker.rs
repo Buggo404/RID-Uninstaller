@@ -410,7 +410,7 @@ pub struct Elevated {
     local_cancel: AtomicBool,
     remote: Mutex<Option<Conn>>,
     /// The writer and job id of the job running in the helper, for `cancel`.
-    running: Mutex<Option<(Arc<Mutex<Writer>>, u64)>>,
+    running: Mutex<Running>,
     /// The window the UAC prompt belongs to.
     parent: AtomicU64,
     /// How long machine batches are kept; sent to each new helper.
@@ -495,13 +495,16 @@ impl Elevated {
     }
 }
 
+/// The job the helper is on: where to send its cancellation, and its number.
+type Running = Option<(Arc<Mutex<Writer>>, u64)>;
+
 enum CallError {
     /// The helper is gone; the next job starts a new one.
     Gone(String),
     Failed(String),
 }
 
-fn call(conn: &mut Conn, running: &Mutex<Option<(Arc<Mutex<Writer>>, u64)>>, job: Job, on_event: &mut dyn FnMut(Value)) -> Result<Value, CallError> {
+fn call(conn: &mut Conn, running: &Mutex<Running>, job: Job, on_event: &mut dyn FnMut(Value)) -> Result<Value, CallError> {
     let gone = |e: io::Error| CallError::Gone(format!("the administrator helper stopped: {e}"));
     conn.next += 1;
     let id = conn.next;

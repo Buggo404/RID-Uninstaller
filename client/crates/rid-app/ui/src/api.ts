@@ -80,8 +80,19 @@ export interface UpdatesReport {
   badges: [string, UpdateItem][];
 }
 
+/** A newer version of RID itself. */
+export interface Release {
+  version: string;
+  notes: string;
+  portable: boolean;
+  /** Nothing this edition could replace itself with: the user downloads it. */
+  manual: boolean;
+  /** Tried before without success, so it is not installed unasked. */
+  failed: boolean;
+}
+
 /** What changes the system now; the backend allows one at a time. */
-export type Activity = "uninstall" | "trace" | "upgrade" | "remove";
+export type Activity = "uninstall" | "trace" | "upgrade" | "remove" | "self_update";
 
 export const api = {
   listApps: () => invoke<Inventory>("list_apps"),
@@ -95,9 +106,14 @@ export const api = {
   appVersion: () => invoke<string>("app_version"),
   clipboardText: () => invoke<string>("clipboard_text"),
   aiAsk: (question: Question, lang: string) => invoke<Answer>("ai_ask", { question, lang }),
-  checkUpdate: () => invoke<{ version: string; notes: string; portable: boolean } | null>("check_update"),
-  /** Does not come back when it works: the installer closes this window and starts the new version. */
-  installUpdate: () => invoke<void>("install_update"),
+  checkUpdate: () => invoke<Release | null>("check_update"),
+  /** Downloads the release last offered, or the rest of it, and checks it; `update-progress` tells how far it is. */
+  updateDownload: () => invoke<void>("update_download"),
+  updateStop: () => invoke<void>("update_stop"),
+  /** Does not come back when it works: this window closes and the new version starts. */
+  updateInstall: (stuckText: string) => invoke<void>("update_install", { stuckText }),
+  /** What became of an update, told once. */
+  updateOutcome: () => invoke<["updated" | "rolled_back" | "not_installed", string] | null>("update_outcome"),
   openRegistry: (keyPath: string) => invoke<void>("open_registry", { keyPath }),
   systemTool: (name: string) => invoke<void>("system_tool", { name }),
   loadPrefs: () => invoke<Record<string, unknown> | null>("load_prefs"),
@@ -137,6 +153,7 @@ export const api = {
   removeLeftovers: (label: string, ids: string[], targets: Target[], permanent: boolean) =>
     invoke<Report>("remove_leftovers", { label, ids, targets, permanent }),
   repoUrl: "https://github.com/Buggo404/RID-Uninstaller",
+  downloadsUrl: "https://github.com/Buggo404/RID-Uninstaller/releases/latest",
   removeEntries: (label: string, ids: string[]) => invoke<Report>("remove_entries", { label, ids }),
   quarantineList: () => invoke<BatchInfo[]>("quarantine_list"),
   quarantineRestore: (id: string) => invoke<string[]>("quarantine_restore", { id }),
@@ -348,6 +365,11 @@ const knownMessages: [string, MsgKey][] = [
   ["this folder does not exist", "err.noFolder"],
   ["the download folder is a link to another place", "err.folderLink"],
   ["the download folder cannot be written to", "err.folderWrite"],
+  ["the update could not be downloaded", "err.updNetwork"],
+  ["the downloaded update is not the published file", "err.updMismatch"],
+  ["the portable archive does not have the expected contents", "err.updMismatch"],
+  ["the program's folder cannot be written to", "err.updFolder"],
+  ["the installer was not started", "err.updInstaller"],
 ];
 
 /** The administrator prompt was answered with no: asking again for the next item would only repeat it. */

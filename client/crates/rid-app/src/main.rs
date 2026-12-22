@@ -12,7 +12,7 @@ use rid_core::safety::Roots;
 use rid_core::scan::{self, Leftover, Target};
 use rid_core::paths::Scope;
 use rid_core::worker::{self, Job};
-use rid_core::{ai, downloads, elevation, facts, icons, installer, orphans, owner, paths, rules, secrets, shell, startup, traced, uninstall, updates, upgrade};
+use rid_core::{ai, downloads, elevation, facts, icons, installer, orphans, owner, paths, rules, secrets, selfupdate, shell, startup, traced, uninstall, updates, upgrade};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{Emitter, Manager};
@@ -48,6 +48,7 @@ struct AppState {
     elevated: worker::Elevated,
     /// The list read while the window was still starting, for the first `list_apps`.
     prefetch: Mutex<Option<std::thread::JoinHandle<Inventory>>>,
+    own_update: OwnUpdate,
     /// The newest size-measuring pass; older ones stop when they see a newer number.
     sizing: AtomicU64,
 }
@@ -62,6 +63,19 @@ enum Activity {
     Upgrade,
     /// Removing leftovers or entries, restoring, reverting an installation.
     Remove,
+    /// RID replaces itself. Its download is not an activity: it changes nothing and may take its time.
+    SelfUpdate,
+}
+
+/// RID's own update, from the check to the installation.
+#[derive(Default)]
+struct OwnUpdate {
+    /// What the server offers, and the file of it that this edition can use.
+    offer: Mutex<Option<(tauri_plugin_updater::Update, Option<selfupdate::Remote>)>>,
+    /// Downloaded, and its signature checked.
+    ready: Mutex<Option<Vec<u8>>>,
+    downloading: AtomicBool,
+    cancel: AtomicBool,
 }
 
 const BUSY: &str = "another task is still running";
@@ -386,11 +400,12 @@ fn app_version() -> &'static str {
 struct Release {
     version: String,
     notes: String,
-    /// The portable edition cannot run the installer over itself: the user fetches the new archive.
     portable: bool,
+    /// The server offers no file this edition could replace itself with: the user fetches it.
+    manual: bool,
+    /// It was tried before and did not work out, so it is not installed unasked.
+    failed: bool,
 }
-
-const DOWNLOADS: &str = "https://github.com/Buggo404/RID-Uninstaller/releases/latest";
 
 /// The updater for this program's server. Whatever the server says, an installer is only
 /// accepted when its signature matches the key built into the program (tauri.conf.json).
@@ -399,30 +414,112 @@ fn updater(app: &tauri::AppHandle) -> CmdResult<tauri_plugin_updater::Updater> {
     // to set, then cannot answer with a release it was told about earlier.
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let endpoint = format!("{}/v1/update?t={now}", rid_core::SERVER).parse().map_err(err)?;
-    app.updater_builder().endpoints(vec![endpoint]).map_err(err)?.build().map_err(err)
+    // The plugin would hide the window before it starts the installer, and leave it hidden when Windows was
+    // not allowed to; nothing here needs its clean-up.
+    app.updater_builder().endpoints(vec![endpoint]).map_err(err)?.on_before_exit(|| {}).build().map_err(err)
 }
 
 /// The newer release the server offers, if any.
 #[tauri::command]
 async fn check_update(app: tauri::AppHandle) -> CmdResult<Option<Release>> {
     let found = updater(&app)?.check().await.map_err(err)?;
-    Ok(found.map(|update| Release { notes: update.body.clone().unwrap_or_default(), version: update.version, portable: rid_core::paths::is_portable() }))
+    let state = app.state::<AppState>();
+    let own = &state.own_update;
+    let portable = paths::is_portable();
+    let Some(update) = found else {
+        *own.offer.lock().map_err(err)? = None;
+        return Ok(None);
+    };
+    let remote = selfupdate::remote(&update.raw_json, portable);
+    let release = Release {
+        notes: update.body.clone().unwrap_or_default(),
+        manual: remote.is_none(),
+        failed: selfupdate::failed_version().is_some_and(|v| v == update.version),
+        version: update.version.clone(),
+        portable,
+    };
+    let mut offer = own.offer.lock().map_err(err)?;
+    if offer.as_ref().is_none_or(|(_, before)| *before != remote) {
+        *own.ready.lock().map_err(err)? = None;
+    }
+    *offer = Some((update, remote));
+    Ok(Some(release))
 }
 
-/// Downloads the newer release, checks its signature and runs its installer, which closes
-/// this program, replaces it and starts it again.
-#[tauri::command]
-async fn install_update(app: tauri::AppHandle) -> CmdResult {
-    if app.state::<AppState>().activity().is_some() {
+/// Downloads the release last offered, or the rest of it, and checks its signature. Nothing is installed.
+/// `update-progress` tells how far it is: bytes so far, and the total once it is known.
+#[tauri::command(async)]
+fn update_download(app: tauri::AppHandle, state: State) -> CmdResult {
+    let own = &state.own_update;
+    if own.ready.lock().map_err(err)?.is_some() {
+        return Ok(());
+    }
+    if own.downloading.swap(true, Ordering::Relaxed) {
         return Err(BUSY.into());
     }
-    if rid_core::paths::is_portable() {
-        return shell::open_url(DOWNLOADS).map_err(err);
+    own.cancel.store(false, Ordering::Relaxed);
+    let result = (|| {
+        let offer = own.offer.lock().map_err(err)?.clone();
+        let (mut update, Some(remote)) = offer.ok_or(selfupdate::NETWORK)? else { return Err(selfupdate::NETWORK.to_string()) };
+        let dir = selfupdate::folder().map_err(err)?;
+        let mut last: Option<std::time::Instant> = None;
+        let bytes = selfupdate::download(&remote, &dir, &own.cancel, &mut |done, total| {
+            if last.is_none_or(|l| l.elapsed().as_millis() >= 100) || total == Some(done) {
+                last = Some(std::time::Instant::now());
+                let _ = app.emit("update-progress", (done, total));
+            }
+        })?;
+        // The updater knows the installer's signature; this edition's file may be the other one.
+        update.signature = remote.signature;
+        if update.verify(&bytes).is_err() {
+            selfupdate::discard(&dir);
+            return Err(selfupdate::MISMATCH.to_string());
+        }
+        *own.ready.lock().map_err(err)? = Some(bytes);
+        Ok(())
+    })();
+    own.downloading.store(false, Ordering::Relaxed);
+    result
+}
+
+/// Stops the download; what has arrived is kept for the next time.
+#[tauri::command]
+fn update_stop(state: State) {
+    state.own_update.cancel.store(true, Ordering::Relaxed);
+}
+
+/// Installs what was downloaded and ends this program: the installer, or the copy that replaces a portable
+/// one, starts it again. `stuck_text` is for the copy to show should neither version be complete.
+#[tauri::command(async)]
+fn update_install(window: tauri::WebviewWindow, state: State, stuck_text: String) -> CmdResult {
+    let _working = state.begin(Activity::SelfUpdate)?;
+    let (update, _) = state.own_update.offer.lock().map_err(err)?.clone().ok_or(selfupdate::NETWORK)?;
+    let mut ready = state.own_update.ready.lock().map_err(err)?;
+    let bytes = ready.as_ref().ok_or(selfupdate::NETWORK)?;
+    save_window(&window.as_ref().window());
+    // The helper is this same program file, which could not be replaced while it runs.
+    state.elevated.close();
+    if paths::is_portable() {
+        selfupdate::replace_with(bytes, &update.version, &stuck_text)?;
+        window.app_handle().exit(0);
+        return Ok(());
     }
-    match updater(&app)?.check().await.map_err(err)? {
-        Some(update) => update.download_and_install(|_, _| {}, || {}).await.map_err(err),
-        None => Ok(()),
+    selfupdate::installer_starts(&update.version).map_err(err)?;
+    // Checks the signature once more and does not come back when the installer has started.
+    let failed = update.install(bytes);
+    selfupdate::installer_did_not_start();
+    if matches!(failed, Err(tauri_plugin_updater::Error::Minisign(_))) {
+        *ready = None;
+        return Err(selfupdate::MISMATCH.into());
     }
+    Err("the installer was not started".into())
+}
+
+/// What became of an update, told once. Asked by the window when it works, which is what the copy that
+/// replaced a portable program waits for.
+#[tauri::command(async)]
+fn update_outcome() -> Option<(selfupdate::Outcome, String)> {
+    selfupdate::outcome()
 }
 
 #[tauri::command]
@@ -1120,6 +1217,13 @@ fn main() {
     if args.get(1).map(String::as_str) == Some(worker::SWITCH) {
         std::process::exit(worker::serve(&args[2..]));
     }
+    // The copy of a portable program that replaces it with a newer version.
+    if args.get(1).map(String::as_str) == Some(selfupdate::SWITCH) {
+        std::process::exit(selfupdate::serve(&args[2..]));
+    }
+    if selfupdate::must_give_way() {
+        return;
+    }
     if rid_core::paths::is_portable() {
         // The browser engine's profile stays beside the program too. Safe: no other thread exists yet.
         unsafe { std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", rid_core::paths::data_dir().join("webview")) };
@@ -1205,7 +1309,10 @@ fn main() {
             clipboard_text,
             ai_ask,
             check_update,
-            install_update,
+            update_download,
+            update_stop,
+            update_install,
+            update_outcome,
             system_tool,
             load_prefs,
             save_prefs,

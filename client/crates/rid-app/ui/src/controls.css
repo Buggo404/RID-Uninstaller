@@ -1439,3 +1439,17 @@ input.switch[type="checkbox"]:checked::before {
   user-select: text;
   -webkit-user-select: text;
 }
+
+/* RID's own update */
+
+.dialog.update {
+  width: min(460px, calc(100vw - 32px));
+}
+
+.update-notes {
+  max-height: 40vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  user-select: text;
+}

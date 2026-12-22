@@ -26,6 +26,7 @@ pub mod rules;
 pub mod safety;
 pub mod scan;
 pub mod secrets;
+pub mod selfupdate;
 pub mod shell;
 pub mod sources;
 pub mod startup;
