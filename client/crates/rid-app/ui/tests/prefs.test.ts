@@ -23,7 +23,7 @@ test("0.2 preferences keep their values and turn the AI provider on when filled 
   assert.equal(p.columns.size, false);
   assert.equal(p.columns.date, true);
   assert.equal("extra" in p.columns, false);
-  assert.deepEqual(p.ai, { enabled: true, baseUrl: "https://api.example.com/v1", model: "m" });
+  assert.deepEqual(p.ai, { ...defaults.ai, enabled: true, baseUrl: "https://api.example.com/v1", model: "m" });
   assert.equal("apiKey" in p.ai, false);
   assert.deepEqual(p.tables.programs.widths, { name: 200 });
   assert.equal("unknown" in p, false);

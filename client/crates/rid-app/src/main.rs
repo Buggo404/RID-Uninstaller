@@ -351,7 +351,9 @@ fn ai_ask(state: State, question: Question, lang: String) -> CmdResult<ai::Answe
 /// (or, until it could be moved there, from the preferences file of an older version).
 fn ai_provider() -> Option<ai::Provider> {
     let saved = read_prefs();
-    let mut provider = serde_json::from_value::<ai::Provider>(saved.get("ai").cloned()?).ok()?;
+    // Settings that cannot be read are still a wish for a provider of one's own: the question then fails
+    // instead of going to the project's server.
+    let mut provider = serde_json::from_value(saved.get("ai").cloned()?).unwrap_or(ai::Provider { enabled: Some(true), ..Default::default() });
     if let Ok(Some(key)) = secrets::get(secrets::AI_KEY) {
         provider.api_key = key;
     }
@@ -384,6 +386,28 @@ fn ai_key_clear() -> CmdResult {
 #[tauri::command]
 fn ai_problem(base_url: String, model: String) -> Option<String> {
     ai::Provider { base_url, model, ..Default::default() }.problem().map(str::to_string)
+}
+
+/// The provider as entered in Preferences, not saved yet. A field left empty means the stored key, which is only
+/// sent to the address it was stored for.
+fn ai_draft(mut draft: ai::Provider) -> ai::Provider {
+    if draft.api_key.trim().is_empty()
+        && let Some(saved) = ai_provider().filter(|saved| draft.same_place(saved))
+    {
+        draft.api_key = saved.api_key;
+    }
+    draft
+}
+
+#[tauri::command(async)]
+fn ai_models(provider: ai::Provider) -> CmdResult<ai::Models> {
+    ai::models(&ai_draft(provider))
+}
+
+/// Asks one small question with the settings as entered.
+#[tauri::command(async)]
+fn ai_trial(provider: ai::Provider) -> CmdResult<ai::Trial> {
+    ai::trial(&ai_draft(provider))
 }
 
 #[tauri::command]
@@ -1320,6 +1344,8 @@ fn main() {
             ai_key_set,
             ai_key_clear,
             ai_problem,
+            ai_models,
+            ai_trial,
             save_text_file,
             uninstall_run,
             cancel_task,

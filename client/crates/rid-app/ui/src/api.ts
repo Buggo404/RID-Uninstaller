@@ -1,5 +1,6 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { type MsgKey, t } from "./i18n";
+import type { Prefs } from "./prefsSchema";
 
 export type Category = "apps" | "system" | "hidden" | "store" | "packages";
 
@@ -121,6 +122,9 @@ export const api = {
   aiKeySaved: () => invoke<boolean>("ai_key_saved"),
   aiKeySet: (key: string) => invoke<void>("ai_key_set", { key }),
   aiKeyClear: () => invoke<void>("ai_key_clear"),
+  /** The provider as entered; with an empty `apiKey` the stored key is used, if the address is the one it was stored for. */
+  aiModels: (provider: AiDraft) => invoke<{ baseUrl: string; models: AiModel[] }>("ai_models", { provider }),
+  aiTrial: (provider: AiDraft) => invoke<{ milliseconds: number; well_formed: boolean }>("ai_trial", { provider }),
   aiProblem: (baseUrl: string, model: string) => invoke<string | null>("ai_problem", { baseUrl, model }),
   saveTextFile: (path: string, contents: string) => invoke<void>("save_text_file", { path, contents }),
   uninstallRun: (id: string, modify: boolean, quiet: boolean) =>
@@ -353,6 +357,14 @@ export interface Report {
   pending_reboot: string[];
 }
 
+export interface AiModel {
+  id: string;
+  /** Context length in tokens, where the provider tells it. */
+  context: number | null;
+}
+
+export type AiDraft = Prefs["ai"] & { apiKey: string };
+
 /** Backend messages that the window puts in the user's language. */
 const knownMessages: [string, MsgKey][] = [
   ["Administrator rights were not granted.", "err.declined"],
@@ -382,6 +394,25 @@ const knownMessages: [string, MsgKey][] = [
 
 /** The administrator prompt was answered with no: asking again for the next item would only repeat it. */
 export const isDeclined = (message: string) => message === knownMessages[0][0];
+
+/** Why the user's own AI provider did not answer: the backend's code in words, and below it what the provider said. */
+export function aiReason(raw: string): string {
+  const [code, ...detail] = raw.split("\n");
+  const known: Record<string, MsgKey> = {
+    "ai-unavailable": "ai.unavailable",
+    "ai-busy": "ai.busy",
+    "ai-refused": "ai.refused",
+    "ai-not-found": "ai.notFound",
+    "ai-limited": "ai.limited",
+    "ai-no-connection": "ai.noConnection",
+    "ai-timed-out": "ai.timedOut",
+    "ai-cut-off": "ai.cutOff",
+    "ai-no-room": "ai.noRoom",
+    "ai-no-list": "ai.noList",
+  };
+  const said = known[code] ? t(known[code]) : code.startsWith("the AI provider") ? t("prefs.aiInvalid") : t("ai.failed", code);
+  return [said, ...detail].join("\n").trim();
+}
 
 export function localMessage(message: string): string {
   const known = knownMessages.find(([text]) => message === text);

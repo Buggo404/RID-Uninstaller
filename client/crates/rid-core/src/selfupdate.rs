@@ -271,7 +271,7 @@ fn content_range(value: &str) -> Option<(u64, u64)> {
 }
 
 /// The proxy of the environment, or the one set in Windows, which the check for updates uses as well.
-fn proxy() -> Option<ureq::Proxy> {
+pub(crate) fn proxy() -> Option<ureq::Proxy> {
     if cfg!(test) {
         return None;
     }

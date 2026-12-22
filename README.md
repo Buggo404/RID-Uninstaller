@@ -117,7 +117,7 @@ RID's window runs with your ordinary rights. Work that needs an administrator, s
 | Checking or installing package updates | Package managers contact their configured sources. RID also queries crates.io and NuGet by package name for Cargo and .NET tools. |
 | Choosing **Ask AI** | Depending on the item, RID sends details such as its name, publisher, version, path, command line, scan evidence and up to 40 file or folder names. It replaces the current profile path with `%USERPROFILE%`. |
 
-The project server forwards questions to its configured AI provider and caches answers. Set **Preferences → AI service** to send questions directly to your own provider instead. Its API key is stored in Windows Credential Manager.
+The project server forwards questions to its configured AI provider and caches answers. Set **Preferences → AI service** to send questions directly to your own provider instead: enter its address and key, fetch the list of models, pick one and test it. Context length, output limit, temperature, reasoning effort and other options are under **Advanced**. The API key is stored in Windows Credential Manager and only sent to the address it was saved for.
 
 RID has no user analytics or telemetry. The server keeps access logs. You can [host it yourself](#server) and set `RID_SERVER` when building the client.
 
@@ -323,7 +323,7 @@ RID 的窗口以普通权限运行。清理受保护的位置、修改计算机�
 | 检查或安装软件包更新 | 包管理器会访问各自配置的软件源。RID 还会按包名向 crates.io 和 NuGet 查询 Cargo 和 .NET 工具的版本。 |
 | 主动选择“询问 AI” | 根据询问对象，可能发送名称、发布者、版本、路径、命令行、扫描依据，以及最多 40 个文件或文件夹名称。当前用户的个人目录路径会替换为 `%USERPROFILE%`。 |
 
-项目服务器会将问题转发给配置的 AI 服务商，并缓存回答。在**首选项 → AI 服务**中配置自己的服务后，问题改为直接发给该服务。自定义 API 密钥保存在 Windows 凭据管理器中。
+项目服务器会将问题转发给配置的 AI 服务商，并缓存回答。在**首选项 → AI 服务**中配置自己的服务后，问题改为直接发给该服务：填写接口地址和密钥，获取模型列表，选择模型并测试即可。上下文长度、最大输出、温度、推理强度等选项在**高级设置**中。API 密钥保存在 Windows 凭据管理器中，只会发给保存时对应的地址。
 
 RID 不做用户行为统计，不收集遥测数据。服务器保留访问日志。你也可以[自行部署服务端](#服务端)，在构建客户端时指定 `RID_SERVER`。
 
