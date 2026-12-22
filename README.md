@@ -40,19 +40,25 @@ An uninstaller may leave settings, services or shortcuts behind. A folder named 
 
 Choose a file from the [latest release](https://github.com/Buggo404/RID-Uninstaller/releases/latest):
 
-- **Installer** (`RID-Uninstaller-<version>-setup.exe`): install RID and check for updates in the app. You can enable automatic installation of updates in Preferences.
+- **Installer** (`RID-Uninstaller-<version>-setup.exe`): installs RID for all users of the computer.
 - **Portable** (`RID-Uninstaller-<version>-portable.zip`): extract the entire archive to a trusted, writable folder and run `Rid Uninstaller.exe`. Keep the `portable` marker beside it. Requires the WebView2 Runtime.
 
-To update the portable edition, exit RID and extract the new archive over the old one. Keep `data` for settings, traces and quarantine records. Quarantined files stay on their original drives, so copying `data` alone is not a backup.
+Both editions can update themselves. RID continues an interrupted download where it stopped and checks the file's signature before using it. The portable edition replaces only its own program files, keeps `data`, and goes back to the previous version if the new one does not start. You can enable automatic updates in Preferences.
+
+Portable 0.2.1 and earlier cannot do this yet: exit RID and extract the new archive over the old one once.
+
+In the portable edition, `data` holds your settings and the records of what you removed without administrator rights. Records of administrator work are kept in `ProgramData`, and quarantined files stay on their original drives, so copying `data` alone is not a backup.
 
 **Windows code signing:** Neither edition is Authenticode-signed yet. SmartScreen may show “Unknown publisher”. Compare the SHA-256 hash of your download with `SHA256SUMS.txt` in the same release, or [build from source](#build-from-source).
 
-[GitHub Actions](https://github.com/Buggo404/RID-Uninstaller/actions) builds both editions. Separately, RID's in-app updater verifies the installer's signature against a built-in public key before running it.
+[GitHub Actions](https://github.com/Buggo404/RID-Uninstaller/actions) builds both editions. Separately, RID's in-app updater verifies the signature of the installer or portable archive against a built-in public key.
 
 ## Features
 
 | Feature | What you can do |
 | --- | --- |
+| Search | Press `Ctrl+K` to search programs, startup entries, updates and leftovers at once. Chinese names can be found by pinyin or initials. |
+| Drag and drop | Drop shortcuts, programs or folders on the window to uninstall what they belong to. RID asks when the match is not clear. |
 | Installed programs | Browse registry and MSI entries, Microsoft Store apps, and software installed through Steam, Scoop and Chocolatey in one list. |
 | Post-uninstall scan | Review folders, registry entries, services and shortcuts tied to the program you just removed. Each finding shows its evidence. |
 | Leftovers overview | Look for broken references and possible remnants of earlier uninstalls without selecting a program first. |
@@ -64,7 +70,7 @@ To update the portable edition, exit RID and extract the new archive over the ol
 | File Explorer | Enable context menu actions to uninstall an app from its shortcut or install and trace a setup file. |
 | Ask AI | Ask about a program, a startup entry or an item in the uninstall wizard. Use the project server or your own OpenAI-compatible provider. |
 | Command line | List, scan, uninstall and restore from scripts with `rid.exe`. Use JSON output and exit codes to distinguish different outcomes. |
-| Software updates | Check WinGet, Scoop, Chocolatey, npm, pip, Cargo, .NET tools and vcpkg. Update one package, a selection or all available packages. |
+| Software updates | Check WinGet, Scoop, Chocolatey, npm, pip, Cargo, .NET tools and vcpkg. Update one package, a selection or all, with live output and without console windows. For WinGet and pip, you can also save the installer without running it. |
 | Installer detection | Recognize MSI, Inno Setup, NSIS, InstallShield, WiX Burn, Squirrel and other formats. RID suggests silent switches where known. |
 
 The interface supports English, Simplified Chinese, Brazilian Portuguese, Spanish and Russian. Choose a light or dark theme, or follow Windows.
@@ -102,16 +108,16 @@ Quarantine can restore items RID saved. It cannot reinstall the app, undo change
 
 ## Permissions and privacy
 
-RID needs administrator rights to clean up protected installation locations, change machine-wide registry entries, stop processes holding files open and trace installations.
+RID's window runs with your ordinary rights. Work that needs an administrator, such as cleaning protected locations, changing machine-wide registry entries or tracing an installation, goes to a helper that Windows asks you to approve. One approval covers a batch of work, and the helper closes when RID does or after ten idle minutes. If you decline, only that part is skipped. An installer or uninstaller may still ask for its own approval.
 
 | When | What goes online |
 | --- | --- |
 | Looking up cleanup rules | RID sends a key derived from the selected program's name and the cached rule revision to the rules server. |
-| Checking for RID updates | RID fetches release details and, when updating, downloads the installer. It does not send your installed-program list for this check. |
+| Checking for RID updates | RID fetches release details and, when updating, downloads the new version. It does not send your installed-program list for this check. |
 | Checking or installing package updates | Package managers contact their configured sources. RID also queries crates.io and NuGet by package name for Cargo and .NET tools. |
 | Choosing **Ask AI** | Depending on the item, RID sends details such as its name, publisher, version, path, command line, scan evidence and up to 40 file or folder names. It replaces the current profile path with `%USERPROFILE%`. |
 
-The project server forwards questions to its configured AI provider and caches answers. Set **Preferences → AI** to send questions directly to your own provider instead. Its API key is stored in plain text in `preferences.json`.
+The project server forwards questions to its configured AI provider and caches answers. Set **Preferences → AI service** to send questions directly to your own provider instead. Its API key is stored in Windows Credential Manager.
 
 RID has no user analytics or telemetry. The server keeps access logs. You can [host it yourself](#server) and set `RID_SERVER` when building the client.
 
@@ -130,7 +136,7 @@ This comparison reflects the projects' websites and manuals as of November 2026.
 
 ## Project status
 
-RID is in the 0.2.x series. Uninstall, cleanup, quarantine, startup management, Explorer integration and the CLI are available in both editions.
+RID is in the 0.3.x series. Uninstall, cleanup, quarantine, startup management, Explorer integration and the CLI are available in both editions.
 
 - MSI install tracing needs more testing. If RID reports lost events, treat the trace as incomplete.
 - WinGet detection parses console tables and works best with English or Chinese output. vcpkg support is limited to classic mode.
@@ -240,19 +246,25 @@ RID 是一款适用于 Windows 10 / 11（x64）的免费开源卸载工具。使
 
 到[最新发布页](https://github.com/Buggo404/RID-Uninstaller/releases/latest)选择适合你的版本：
 
-- **安装版**（`RID-Uninstaller-<版本>-setup.exe`）：安装后可在 RID 内检查更新，也可在首选项中启用自动安装更新。
+- **安装版**（`RID-Uninstaller-<版本>-setup.exe`）：为这台电脑的所有用户安装 RID。
 - **便携版**（`RID-Uninstaller-<版本>-portable.zip`）：将整个压缩包解压到可信、可写的目录，运行 `Rid Uninstaller.exe`。请保留同目录的 `portable` 标记文件。需要 WebView2 运行时。
 
-更新便携版时，先退出 RID，再将新压缩包解压覆盖。请保留 `data` 目录，里面有设置、安装追踪和隔离记录。被隔离的文件仍保存在原来的磁盘上，单独复制 `data` 不能备份这些文件。
+两个版本都能在应用内更新。下载中断后可以从断点继续，使用前会验证文件签名。便携版只替换自己的程序文件，保留 `data` 目录；如果新版本无法启动，会恢复到原来的版本。可在首选项中启用自动更新。
+
+0.2.1 及更早的便携版还没有这项功能，首次升级请先退出 RID，再将新压缩包解压覆盖。
+
+便携版的 `data` 目录保存设置，以及无需管理员权限的删除记录。管理员操作的记录保存在 `ProgramData`，被隔离的文件仍在原来的磁盘上，单独复制 `data` 不能备份这些内容。
 
 **Windows 代码签名：** 两个版本都还没有 Authenticode 签名，SmartScreen 可能提示“未知发布者”。请将下载文件的 SHA-256 与同一发布页的 `SHA256SUMS.txt` 对照，或[自己构建](#构建)。
 
-两种版本都由 [GitHub Actions](https://github.com/Buggo404/RID-Uninstaller/actions) 构建。应用内更新使用独立的签名验证机制：运行更新安装包前，RID 会使用内置公钥验证签名。
+两种版本都由 [GitHub Actions](https://github.com/Buggo404/RID-Uninstaller/actions) 构建。应用内更新使用独立的签名验证机制：RID 会使用内置公钥验证安装包或便携版压缩包的签名。
 
 ### 功能
 
 | 功能 | 用途 |
 | --- | --- |
+| 全局搜索 | 按 `Ctrl+K` 同时搜索程序、启动项、更新和残留，中文名称支持拼音和首字母。 |
+| 拖放卸载 | 把快捷方式、程序或文件夹拖进窗口，即可卸载对应的软件。无法确定归属时由你选择。 |
 | 已安装程序 | 在同一列表查看注册表登记的程序、MSI、Microsoft Store 应用，以及 Steam、Scoop 和 Chocolatey 安装的软件。 |
 | 卸载后扫描 | 查找与刚卸载的程序有关的文件夹、注册表项、服务和快捷方式，逐项显示依据。 |
 | 残留总览 | 不必先选中程序，也能查找失效引用和以前卸载软件时可能留下的内容。 |
@@ -264,7 +276,7 @@ RID 是一款适用于 Windows 10 / 11（x64）的免费开源卸载工具。使
 | 资源管理器右键菜单 | 启用后，可右键快捷方式卸载对应程序，或右键安装包选择“安装并追踪”。 |
 | 询问 AI | 分析程序、启动项或卸载向导中的残留项。可使用项目服务，也可配置自己的 OpenAI 兼容接口。 |
 | 命令行 | 使用 `rid.exe` 枚举、扫描、卸载和还原。脚本可通过 JSON 输出和退出码区分执行结果。 |
-| 软件更新 | 统一检查 WinGet、Scoop、Chocolatey、npm、pip、Cargo、.NET 工具和 vcpkg 的更新，可更新单项、所选项目或全部。 |
+| 软件更新 | 统一检查 WinGet、Scoop、Chocolatey、npm、pip、Cargo、.NET 工具和 vcpkg 的更新，可更新单项、所选项目或全部，不弹出命令行窗口，实时显示输出。WinGet 和 pip 的安装包还可以只下载、不安装。 |
 | 安装方式识别 | 识别 MSI、Inno Setup、NSIS、InstallShield、WiX Burn、Squirrel 等格式，在已知时提供静默参数。 |
 
 界面支持英文、简体中文、巴西葡萄牙语、西班牙语和俄语。可选择浅色、深色或跟随 Windows。
@@ -302,16 +314,16 @@ RID 是一款适用于 Windows 10 / 11（x64）的免费开源卸载工具。使
 
 ### 权限与隐私
 
-清理受保护的安装位置、修改计算机级注册表项、结束占用文件的进程和追踪安装过程，需要管理员权限。
+RID 的窗口以普通权限运行。清理受保护的位置、修改计算机级注册表项、追踪安装过程等操作需要管理员权限，由一个辅助进程完成，启动前 Windows 会请你确认。同一批操作只需确认一次，关闭 RID 或闲置十分钟后辅助进程自动退出。如果拒绝，只会跳过需要权限的部分。安装或卸载程序仍可能单独请求授权。
 
 | 联网时机 | 发送的内容 |
 | --- | --- |
 | 查询残留规则 | 向规则服务器发送由所选程序名称生成的键和本地缓存的规则修订号。 |
-| 检查 RID 自身更新 | 获取版本信息，更新时下载安装包。此检查不会上传已安装程序列表。 |
+| 检查 RID 自身更新 | 获取版本信息，更新时下载新版本。此检查不会上传已安装程序列表。 |
 | 检查或安装软件包更新 | 包管理器会访问各自配置的软件源。RID 还会按包名向 crates.io 和 NuGet 查询 Cargo 和 .NET 工具的版本。 |
 | 主动选择“询问 AI” | 根据询问对象，可能发送名称、发布者、版本、路径、命令行、扫描依据，以及最多 40 个文件或文件夹名称。当前用户的个人目录路径会替换为 `%USERPROFILE%`。 |
 
-项目服务器会将问题转发给配置的 AI 服务商，并缓存回答。在**首选项 → AI** 中配置自己的服务后，问题改为直接发给该服务。自定义 API 密钥以明文保存在 `preferences.json` 中。
+项目服务器会将问题转发给配置的 AI 服务商，并缓存回答。在**首选项 → AI 服务**中配置自己的服务后，问题改为直接发给该服务。自定义 API 密钥保存在 Windows 凭据管理器中。
 
 RID 不做用户行为统计，不收集遥测数据。服务器保留访问日志。你也可以[自行部署服务端](#服务端)，在构建客户端时指定 `RID_SERVER`。
 
@@ -330,7 +342,7 @@ RID 不做用户行为统计，不收集遥测数据。服务器保留访问日�
 
 ### 当前状态
 
-RID 目前处于 0.2.x 阶段。安装版和便携版均支持卸载、残留清理、隔离区、启动项管理、资源管理器集成和命令行。
+RID 目前处于 0.3.x 阶段。安装版和便携版均支持卸载、残留清理、隔离区、启动项管理、资源管理器集成和命令行。
 
 - MSI 安装追踪仍需更多测试。如果 RID 提示丢失事件，请勿将这份记录视为完整清单。
 - WinGet 检测依赖命令行表格解析，英文和中文输出下最稳。vcpkg 仅支持经典模式。
