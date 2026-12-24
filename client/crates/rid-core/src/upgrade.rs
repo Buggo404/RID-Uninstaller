@@ -140,7 +140,7 @@ impl Steps {
                 if address {
                     self.moved = false;
                     Phase::Downloading
-                } else if (self.phase == Phase::Downloading && self.moved) || begins(&["Starting package"]) {
+                } else if self.phase == Phase::Queued || (self.phase == Phase::Downloading && self.moved) || begins(&["Starting package"]) {
                     Phase::Installing
                 } else {
                     return None;
@@ -519,7 +519,17 @@ impl Splitter {
             out.percent = Some(percent);
             return;
         }
-        if let Some(phase) = self.steps.line(text) {
+        if text.trim_start().starts_with(BAR) {
+            return; // a bar that the console has drawn only in part
+        }
+        let (text, turning) = match text.trim_start().split_once(' ') {
+            Some(("-" | "\\" | "|" | "/", rest)) if self.steps.source == Source::Winget => (rest.trim_start(), true),
+            _ => (text, false),
+        };
+        // The one thing WinGet says behind its spinner: that another installation has to finish first.
+        if turning && matches!(self.steps.phase, Phase::Installing | Phase::Queued) {
+            self.enter(Phase::Queued, out);
+        } else if let Some(phase) = self.steps.line(text) {
             Self::begin(phase, out);
         }
         if let (Source::Vcpkg, Some(percent)) = (self.steps.source, nth_of(text)) {
@@ -796,6 +806,28 @@ mod tests {
         assert_eq!((outs[3].phase, outs[3].progress), (Some(Phase::Installing), None));
         assert_eq!((outs[4].percent, outs[4].progress), (Some(45), None));
         assert!(outs.iter().flat_map(|o| &o.lines).all(|l| !l.contains(['\u{1b}', '\\'])), "{outs:?}");
+    }
+
+    /// Two updates at a time: a bar cut in the middle, and the wait for the other one's installer.
+    #[test]
+    fn half_a_bar_is_no_installation_and_waiting_is_told() {
+        let outs = steps(
+            Source::Winget,
+            &[
+                "   - \r   -  Found A [A.B] Version 2.0\r\nDownloading https://a.example/setup.exe\r\n  ████▒▒  8.00 MB / 17.9 MB\r",
+                "  ████▋▒  9.00 MB / 17.9 \r  ",
+                "  █████▒  12.0 MB / 17.9 MB\r\n",
+                "Successfully verified installer hash\r\nStarting package install...\r\n",
+                "   - Waiting for another install/uninstall to complete...\r   \\ Waiting for another install/uninstall to complete...\r  ",
+                "\r\nThe installer will request to run as administrator.\r\n",
+            ],
+        );
+        assert_eq!(outs[0].lines[0], "Found A [A.B] Version 2.0");
+        assert_eq!((outs[1].phase, outs[1].status.as_deref()), (None, None));
+        assert_eq!((outs[2].phase, outs[2].progress.is_some()), (None, true));
+        assert_eq!(outs[3].phase, Some(Phase::Installing));
+        assert_eq!((outs[4].phase, outs[4].status.as_deref()), (Some(Phase::Queued), Some("Waiting for another install/uninstall to complete...")));
+        assert_eq!(outs[5].phase, Some(Phase::Installing));
     }
 
     #[test]

@@ -168,7 +168,8 @@ export interface Step {
 /** The parts of an update for its progress bar. A tool that does not tell its phases has one part only. */
 export function stepsOf(task: Pick<Task, "source" | "phase" | "percent" | "state">, saving = false): Step[] {
   if (!TELLS_PHASES.includes(task.source)) return [{ key: "working", state: "now", percent: task.percent }];
-  const at = task.phase === "installing" ? 1 : task.phase === "downloading" ? 0 : -1;
+  // Whoever waits for another installation has its own download behind it.
+  const at = task.phase === "installing" || task.phase === "queued" ? 1 : task.phase === "downloading" ? 0 : -1;
   const step = (key: Step["key"], n: number): Step => ({ key, state: n < at ? "done" : n === at ? "now" : "todo", percent: n < at ? 100 : n === at ? task.percent : 0 });
   return saving ? [step("downloading", 0)] : [step("downloading", 0), step("installing", 1)];
 }

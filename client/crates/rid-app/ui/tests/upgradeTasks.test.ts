@@ -67,6 +67,9 @@ test("the phases fill the bar one after another", () => {
   assert.deepEqual([steps()[0], list[0].progress], [["downloading", "now", 100], null]);
   applyEvent(list, output("a", { phase: "installing", lines: ["Starting"] }), 40);
   assert.deepEqual(steps(), [["downloading", "done", 100], ["installing", "now", null]]);
+  applyEvent(list, output("a", { phase: "queued" }), 45);
+  assert.deepEqual(steps(), [["downloading", "done", 100], ["installing", "now", null]], "waiting for another installer undoes nothing");
+  applyEvent(list, output("a", { phase: "installing" }), 40);
   applyEvent(list, output("a", { percent: 50 }), 50);
   assert.deepEqual([steps()[1], share(list[0]), list[0].phaseAt], [["installing", "now", 50], 0.75, 40]);
   assert.equal(stepsOf(list[0], true).length, 1, "a copy that is saved is not installed");
