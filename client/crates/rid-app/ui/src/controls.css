@@ -798,6 +798,8 @@ input:is([type="checkbox"], [type="radio"]):disabled {
 
 .dialog.prefs {
   display: none;
+  /* Here and not under [open]: the layout has to hold while the dialog fades out. */
+  grid-template-columns: 208px minmax(0, 1fr);
   width: min(800px, calc(100vw - 32px));
   height: min(540px, calc(100vh - 32px));
   padding: 0;
@@ -806,7 +808,6 @@ input:is([type="checkbox"], [type="radio"]):disabled {
 
 .dialog.prefs[open] {
   display: grid;
-  grid-template-columns: 208px minmax(0, 1fr);
 }
 
 .prefs-nav {
@@ -1541,7 +1542,7 @@ input.switch[type="checkbox"]:checked::before {
 
 /* The panel is the window's width less a margin, so the window's width decides. */
 @media (max-width: 700px) {
-  .dialog.prefs[open] {
+  .dialog.prefs {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -1636,6 +1637,8 @@ input.switch[type="checkbox"]:checked::before {
 
 .dialog.global-search {
   display: none;
+  /* Not under [open], as above. */
+  flex-direction: column;
   width: min(680px, calc(100vw - 32px));
   max-height: min(560px, calc(100vh - 64px));
   margin-top: min(12vh, 96px);
@@ -1645,7 +1648,6 @@ input.switch[type="checkbox"]:checked::before {
 
 .dialog.global-search[open] {
   display: flex;
-  flex-direction: column;
 }
 
 .gs-bar {
@@ -1751,8 +1753,7 @@ input.switch[type="checkbox"]:checked::before {
 }
 
 .gs-hit.active {
-  background: var(--hover);
-  box-shadow: inset 2px 0 var(--accent);
+  background: var(--active);
 }
 
 .gs-text {

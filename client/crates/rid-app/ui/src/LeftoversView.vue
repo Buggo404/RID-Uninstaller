@@ -121,7 +121,11 @@ async function removeSelected() {
   if (!(await confirmBox(question))) return;
   removing.value = true;
   try {
-    resultReport.value = await api.removeOrphans(items.map((o) => o.target), prefs.permanentDelete);
+    const done = await api.removeOrphans(items.map((o) => o.target), prefs.permanentDelete);
+    // What could not be removed stays ticked for another try.
+    const kept = new Set(done.log.filter((l) => !l.ok).map((l) => `${l.target.kind} ${targetText(l.target)}`));
+    for (const o of items) if (!kept.has(`${o.target.kind} ${textOf(o)}`)) orphanChecked.delete(o.id);
+    resultReport.value = done;
     resultDialog.value?.showModal();
     // The installed list may have lost a broken entry; the leftover scan is stale either way.
     await Promise.all([refresh().catch(console.error), refreshOrphans().catch(console.error)]);

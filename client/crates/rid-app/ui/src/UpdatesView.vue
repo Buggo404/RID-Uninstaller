@@ -109,11 +109,26 @@ watch(
   { immediate: true },
 );
 
-async function run(items: UpdateItem[]) {
-  await upgradePackages(items).catch(report);
-  const ids = new Set(upgrades.items.map((u) => u.id));
-  chosen.value = new Set([...chosen.value].filter((id) => ids.has(id)));
-}
+const run = (items: UpdateItem[]) => upgradePackages(items).catch(report);
+
+/* What a run has taken over is no longer chosen, however it ends: the run itself offers to try again. */
+watch(
+  () => upgradeJob.tasks,
+  (tasks) => {
+    for (const x of tasks) chosen.value.delete(x.id);
+    // The mark of the keyboard's row would look like a choice that is left over.
+    if (tasks.some((x) => x.id === active.value)) active.value = null;
+  },
+);
+/* Nor is what a check no longer finds, or it would be chosen again when it comes back. */
+watch(
+  () => upgrades.loading,
+  (loading) => {
+    if (loading) return;
+    const ids = new Set(upgrades.items.map((u) => u.id));
+    chosen.value = new Set([...chosen.value].filter((id) => ids.has(id)));
+  },
+);
 
 function openContext(u: UpdateItem, e: MouseEvent) {
   showMenu(e, [
