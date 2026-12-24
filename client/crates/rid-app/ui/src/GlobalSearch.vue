@@ -6,6 +6,7 @@ import { type MsgKey, t } from "./i18n";
 import { type Pinyin, cachedPinyin, highlight, rank } from "./search";
 import {
   type SpotKind,
+  iconOf,
   inv,
   isRecent,
   leftovers,
@@ -14,6 +15,7 @@ import {
   refreshOrphans,
   refreshStartup,
   refreshUpdates,
+  silentSources,
   startup,
   startupKey,
   upgrades,
@@ -70,6 +72,7 @@ const startupHit = (i: StartupItem): Hit => ({
 });
 const updateHit = (u: UpdateItem): Hit => ({
   kind: "update",
+  icon: iconOf(u.id) || undefined,
   id: u.id,
   title: u.name,
   sub: `${SOURCES[u.source] ?? u.source} · ${u.installed} → ${u.available}`,
@@ -133,7 +136,7 @@ function stateOf(kind: SpotKind): { text: string; action?: { label: string; run:
     if (upgrades.loading) return { text: t("upd.checking") };
     if (upgrades.error) return { text: t("gs.failed", upgrades.error), action: { label: t("prefs.retry"), run: () => refreshUpdates().catch(report) } };
     if (!upgrades.checked) return { text: t("gs.updatesNotChecked"), action: { label: t("gs.checkNow"), run: () => refreshUpdates().catch(report) } };
-    return upgrades.warnings.length ? { text: t("status.warnings", upgrades.warnings.length) } : null;
+    return silentSources.value.length ? { text: t("status.warnings", silentSources.value.length) } : null;
   }
   if (leftovers.scanning) return { text: t("or.scanning") };
   if (leftovers.error) return { text: t("gs.failed", leftovers.error), action: { label: t("prefs.retry"), run: () => refreshOrphans().catch(report) } };

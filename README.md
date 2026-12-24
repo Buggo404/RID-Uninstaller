@@ -70,7 +70,7 @@ In the portable edition, `data` holds your settings and the records of what you 
 | File Explorer | Enable context menu actions to uninstall an app from its shortcut or install and trace a setup file. |
 | Ask AI | Ask about a program, a startup entry or an item in the uninstall wizard. Use the project server or your own OpenAI-compatible provider. |
 | Command line | List, scan, uninstall and restore from scripts with `rid.exe`. Use JSON output and exit codes to distinguish different outcomes. |
-| Software updates | Check WinGet, Scoop, Chocolatey, npm, pip, Cargo, .NET tools and vcpkg. Update one package, a selection or all, with live output and without console windows. For WinGet and pip, you can also save the installer without running it. |
+| Software updates | Check WinGet, Scoop, Chocolatey, npm, pip, Cargo, .NET tools and vcpkg. Update one package, a selection or all, with live output and without console windows. For WinGet and pip, you can also save the installer without running it. The page shows what each source answered and why one could not be read. |
 | Installer detection | Recognize MSI, Inno Setup, NSIS, InstallShield, WiX Burn, Squirrel and other formats. RID suggests silent switches where known. |
 
 The interface supports English, Simplified Chinese, Brazilian Portuguese, Spanish and Russian. Choose a light or dark theme, or follow Windows.
@@ -276,7 +276,7 @@ RID 是一款适用于 Windows 10 / 11（x64）的免费开源卸载工具。使
 | 资源管理器右键菜单 | 启用后，可右键快捷方式卸载对应程序，或右键安装包选择“安装并追踪”。 |
 | 询问 AI | 分析程序、启动项或卸载向导中的残留项。可使用项目服务，也可配置自己的 OpenAI 兼容接口。 |
 | 命令行 | 使用 `rid.exe` 枚举、扫描、卸载和还原。脚本可通过 JSON 输出和退出码区分执行结果。 |
-| 软件更新 | 统一检查 WinGet、Scoop、Chocolatey、npm、pip、Cargo、.NET 工具和 vcpkg 的更新，可更新单项、所选项目或全部，不弹出命令行窗口，实时显示输出。WinGet 和 pip 的安装包还可以只下载、不安装。 |
+| 软件更新 | 统一检查 WinGet、Scoop、Chocolatey、npm、pip、Cargo、.NET 工具和 vcpkg 的更新，可更新单项、所选项目或全部，不弹出命令行窗口，实时显示输出。WinGet 和 pip 的安装包还可以只下载、不安装。页面会列出每个来源的检查结果，来源无法读取时会说明原因。 |
 | 安装方式识别 | 识别 MSI、Inno Setup、NSIS、InstallShield、WiX Burn、Squirrel 等格式，在已知时提供静默参数。 |
 
 界面支持英文、简体中文、巴西葡萄牙语、西班牙语和俄语。可选择浅色、深色或跟随 Windows。

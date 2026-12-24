@@ -3138,6 +3138,7 @@ dependencies = [
  "rid-core",
  "serde",
  "serde_json",
+ "static_vcruntime",
 ]
 
 [[package]]

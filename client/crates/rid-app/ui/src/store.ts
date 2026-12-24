@@ -6,10 +6,13 @@ import {
   type Inventory,
   type Orphan,
   type OrphanCategory,
+  type SourceName,
+  type SourceReport,
   type StartupItem,
   type TraceRecord,
   type UpdateItem,
   api,
+  appIcon,
   localMessage,
   canSave,
 } from "./api";
@@ -301,17 +304,34 @@ export function refreshStartup(): Promise<void> {
 /** Packages with a newer version, from every package manager the machine has. */
 export const upgrades = reactive({
   items: [] as UpdateItem[],
-  warnings: [] as string[],
+  /** What each source said to the last check, and which ones have not answered yet. */
+  sources: [] as SourceReport[],
+  pending: [] as SourceName[],
+  /** Update id to the id of the program whose icon stands for it. */
+  looks: new Map<string, string>(),
   loading: false,
   /** Checked at least once (finding nothing counts), and why the last check failed. */
   checked: false,
   error: "",
 });
 
+/** The icon of the program an update is for; empty when there is none. */
+export function iconOf(id: string): string {
+  const app = byId.value.get(upgrades.looks.get(id) ?? "");
+  return app ? appIcon(app) : "";
+}
+const taskFor = (u: UpdateItem) => newTask(u, iconOf(u.id));
+
+/** Sources nothing is known from. One that is not installed is no gap, except WinGet, which comes with Windows. */
+export const silentSources = computed(() => upgrades.sources.filter((s) => s.state === "failed" || (s.state === "missing" && s.source === "winget")));
+
 /** The update that belongs to an installed program, so the program list can install it. */
 export const upgradeOf = reactive(new Map<string, UpdateItem>());
 
-const byName = (a: UpdateItem, b: UpdateItem) => a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true });
+// Made once: `localeCompare` with options makes a new one for every pair.
+const collator = new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+export const byText = (a: string, b: string) => collator.compare(a, b);
+const byName = (a: UpdateItem, b: UpdateItem) => byText(a.name, b.name);
 const uniqueUpdates = (list: UpdateItem[]) => [...new Map(list.map((u) => [u.id, u])).values()].sort(byName);
 
 /** The last run of updates, kept until it is dismissed: pages can be switched while it goes on. */
@@ -350,6 +370,8 @@ async function runUpgrades(tasks: Task[], retry: boolean) {
     Object.assign(upgradeJob, { running: false, stopping: false });
     // Versions have changed: both lists are read again.
     if (upgradeJob.kind === "upgrade") {
+      const gone = new Set(upgradeJob.tasks.filter((x) => x.state === "done" || x.state === "current").map((x) => x.id));
+      upgrades.items = upgrades.items.filter((u) => !gone.has(u.id));
       // A check begun before the updates knows nothing of them, so it does not count as this one.
       await updateRun?.catch(() => {});
       await Promise.all([refreshUpdates().catch(console.error), refresh().catch(console.error)]);
@@ -362,7 +384,7 @@ export async function upgradePackages(items: UpdateItem[]) {
   if (!items.length || upgradeJob.running) return;
   const ids = await agreed(items.map((u) => u.id));
   if (!ids.length || upgradeJob.running) return;
-  Object.assign(upgradeJob, { kind: "upgrade", tasks: items.filter((u) => ids.includes(u.id)).map(newTask) });
+  Object.assign(upgradeJob, { kind: "upgrade", tasks: items.filter((u) => ids.includes(u.id)).map(taskFor) });
   await runUpgrades(upgradeJob.tasks, false);
 }
 
@@ -372,7 +394,7 @@ export async function savePackages(items: UpdateItem[]) {
   if (!able.length || upgradeJob.running) return;
   const { folder } = await api.downloadsOverview(prefs.downloadFolder);
   if (!(await confirmBox(t("dl.saveAsk", able.length, folder))) || upgradeJob.running) return;
-  Object.assign(upgradeJob, { kind: "save", tasks: able.map(newTask) });
+  Object.assign(upgradeJob, { kind: "save", tasks: able.map(taskFor) });
   await runUpgrades(upgradeJob.tasks, false);
 }
 
@@ -394,13 +416,18 @@ export function refreshUpdates(): Promise<void> {
   if (updateRun) return updateRun;
   updateRun = (async () => {
     upgrades.loading = true;
-    upgrades.items = [];
-    upgrades.warnings = [];
-    const unlisten = await listen<[string, UpdateItem[], string | null]>("updates-source", ({ payload: [, found, error] }) => {
-      if (error) upgrades.warnings.push(error);
-      if (found.length) upgrades.items = uniqueUpdates([...upgrades.items, ...found]);
-    });
+    // What the last check found stays, and can be chosen, until its source has answered again.
+    upgrades.sources = [];
+    upgrades.pending = ["winget", "scoop", "chocolatey", "npm", "pip", "cargo", "dotnet", "vcpkg"];
+    let unlisten = () => {};
     try {
+      unlisten = await listen<[SourceReport, UpdateItem[], [string, string][]]>("updates-source", ({ payload: [said, found, looks] }) => {
+        upgrades.sources.push(said);
+        upgrades.pending = upgrades.pending.filter((s) => s !== said.source);
+        for (const [id, app] of looks) upgrades.looks.set(id, app);
+        const others = upgrades.items.filter((u) => u.source !== said.source);
+        if (found.length || others.length !== upgrades.items.length) upgrades.items = uniqueUpdates([...others, ...found]);
+      });
       const report = await api.updatesList().catch((e) => {
         upgrades.error = String(e);
         throw e;
@@ -408,7 +435,8 @@ export function refreshUpdates(): Promise<void> {
       upgrades.checked = true;
       upgrades.error = "";
       upgrades.items = uniqueUpdates(report.updates);
-      upgrades.warnings = report.warnings;
+      upgrades.sources = report.sources;
+      upgrades.looks = new Map([...upgrades.looks, ...report.looks]);
       const apps = new Map(inv.value.apps.map((a) => [a.id, a]));
       for (const app of apps.values()) app.update = null;
       upgradeOf.clear();
@@ -419,6 +447,7 @@ export function refreshUpdates(): Promise<void> {
       }
     } finally {
       upgrades.loading = false;
+      upgrades.pending = [];
       updateRun = null;
       unlisten();
     }

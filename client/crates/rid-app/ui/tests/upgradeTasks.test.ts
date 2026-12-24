@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type Task, applyEvent, newTask, reset, retryable } from "../src/upgradeTasks.ts";
 
-const task = (id: string) => newTask({ id, name: id, installed: "1", available: "2" });
+const task = (id: string) => newTask({ id, source: "winget", name: id, installed: "1", available: "2" });
 const output = (id: string, o: { lines?: string[]; status?: string; done?: number; total?: number }) => ({
   kind: "output" as const,
   id,
