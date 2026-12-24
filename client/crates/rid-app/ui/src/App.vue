@@ -18,6 +18,7 @@ import PromptDialog from "./PromptDialog.vue";
 import RSelect from "./RSelect.vue";
 import {
   clearPicks,
+  unpick,
   picking,
   type ListCategory,
   type StartupGroup,
@@ -289,9 +290,12 @@ const recentLabel = computed(() => t("cat.recent", "").replace(/\s*[(（].*$/, "
 const startupGroups: StartupGroup[] = ["all", "registry", "folder", "tasks", "store"];
 watch(view, () => (filter.value = ""));
 
-function finished(changed: boolean) {
+function finished(changed: boolean, left: string[] = []) {
+  const apps = job.value?.apps ?? [];
   job.value = null;
   if (!changed) return;
+  // What is done is no longer picked, without waiting for the list; what failed stays picked for another try.
+  if (picking.value) unpick(apps.filter((a) => !left.includes(a.id)));
   // A program that is gone took its startup entries with it and may have left something behind.
   // What was never read is not read now.
   refresh().catch(report);
@@ -570,7 +574,7 @@ onUnmounted(() => removeEventListener("keydown", onKey));
           />
         </div>
         <button type="button" class="icon-btn" :title="t('gs.open')" :aria-label="t('gs.title')" aria-keyshortcuts="Control+K" @click="openGlobal">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13z M20 20l-4.8-4.8 M3 21h6 M15 21h6" /></svg>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18 M3 12h6.5 M3 18h6.5 M16 18.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z M21 20l-2.5-2.5" /></svg>
         </button>
         <button v-if="view === 'startup'" type="button" class="icon-btn" :title="t('st.add')" :aria-label="t('st.add')" @click="startup.adding = true">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>

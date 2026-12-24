@@ -140,6 +140,10 @@ export function clearPicks() {
   selected.clear();
   pickedFirst.value = false;
 }
+export function unpick(apps: App[]) {
+  for (const a of apps) selected.delete(a.id);
+  if (!selected.size) pickedFirst.value = false;
+}
 export const totalKb = computed(() => rows.value.reduce((sum, r) => sum + (sizeOf(r.app) ?? 0), 0));
 
 export function setOpen(row: Row, open: boolean) {

@@ -10,7 +10,8 @@ import { type JobMode, sizeOf } from "./store";
 import { asking, showMenu } from "./ui";
 
 const props = defineProps<{ mode: JobMode; apps: App[]; itemized?: boolean }>();
-const emit = defineEmits<{ close: [changed: boolean] }>();
+/** `left`: the programs that were tried and are still there. */
+const emit = defineEmits<{ close: [changed: boolean, left: string[]] }>();
 
 type Step = "confirm" | "running" | "results" | "force" | "ask" | "failed" | "scanning" | "review" | "removing" | "done";
 
@@ -60,6 +61,7 @@ const groups = computed(() => [
 ]);
 const fileKb = computed(() => found.value.filter(isFile).reduce((sum, l) => sum + l.size_kb, 0));
 const failures = computed(() => result.value?.log.filter((l) => !l.ok) ?? []);
+const left = () => (props.mode === "entry" && failures.value.length ? props.apps.map((a) => a.id) : [...failed.value.map((a) => a.id), ...unfinished.value.map((r) => r.id)]);
 const busy = computed(() => ["running", "removing", "scanning"].includes(step.value));
 
 function close() {
@@ -251,7 +253,7 @@ onMounted(() =>
 </script>
 
 <template>
-  <dialog ref="dialog" class="dialog wizard" aria-labelledby="wizard-title" @cancel="busy && $event.preventDefault()" @close="emit('close', changed)">
+  <dialog ref="dialog" class="dialog wizard" aria-labelledby="wizard-title" @cancel="busy && $event.preventDefault()" @close="emit('close', changed, left())">
     <h2 id="wizard-title">{{ title }}</h2>
 
     <template v-if="step === 'confirm'">
