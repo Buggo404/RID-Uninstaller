@@ -8,7 +8,9 @@ import PackageIcon from "./PackageIcon.vue";
 import { prefs } from "./prefs";
 import { byText, filter, refreshUpdates, savePackages, silentSources, spotlight, upgradeJob, upgradePackages, upgrades } from "./store";
 import TableHead from "./TableHead.vue";
-import { showMenu } from "./ui";
+import PickBar from "./PickBar.vue";
+import PickIcon from "./PickIcon.vue";
+import { menu, prefsPage, showMenu } from "./ui";
 import UpgradeTasks from "./UpgradeTasks.vue";
 import { useVirtual } from "./virtual";
 
@@ -42,13 +44,13 @@ function sortBy(key: string) {
 
 const listEl = ref<HTMLElement>();
 const rowH = computed(() => (prefs.compact ? 32 : 44));
-const view = useVirtual(listEl, () => rows.value.length, () => rowH.value, 33);
-const visible = computed(() => rows.value.slice(view.first, view.last));
 watch([source, filter], () => listEl.value?.scrollTo(0, 0));
 
 const chosen = ref(new Set<string>());
 const selected = computed(() => rows.value.filter((u) => chosen.value.has(u.id)));
 const savable = computed(() => selected.value.filter(canSave));
+/** While updates run nothing can be started, and the room is needed for them. */
+const barShown = computed(() => selected.value.length > 0 && !upgradeJob.running);
 const all = computed(() => rows.value.length > 0 && selected.value.length === rows.value.length);
 
 function toggle(u: UpdateItem) {
@@ -67,6 +69,9 @@ function toggleAll() {
   chosen.value = next;
 }
 
+const view = useVirtual(listEl, () => rows.value.length, () => rowH.value, 33, () => (barShown.value ? 64 : 0));
+const visible = computed(() => rows.value.slice(view.first, view.last));
+
 /** The row the keyboard is on. */
 const active = ref<string | null>(null);
 function onKey(e: KeyboardEvent) {
@@ -81,6 +86,7 @@ function onKey(e: KeyboardEvent) {
     view.reveal(next);
   } else if (e.key === " " && at >= 0) toggle(list[at]);
   else if (e.key.toLowerCase() === "a" && e.ctrlKey) toggleAll();
+  else if (e.key === "Escape" && selected.value.length && !filter.value && !menu.value) chosen.value = new Set();
   else return;
   e.preventDefault();
   e.stopPropagation();
@@ -142,17 +148,16 @@ onMounted(() => {
   <div class="body">
     <div class="upd-main">
       <div v-if="upgrades.items.length" class="upd-bar">
-        <label class="check">
-          <input type="checkbox" :checked="all" :indeterminate.prop="!all && selected.length > 0" :aria-label="t('upd.chooseAll')" @change="toggleAll" />
-          <span>{{ selected.length ? t("upd.chosen", selected.length) : t("upd.chooseAll") }}</span>
-        </label>
         <div v-if="perSource.length > 1" class="pills" role="group" :aria-label="t('col.source')">
           <button type="button" class="pill" :aria-pressed="!source" @click="source = ''">{{ t("upd.allSources") }}<b>{{ upgrades.items.length }}</b></button>
           <button v-for="[s, n] in perSource" :key="s" type="button" class="pill" :aria-pressed="source === s" @click="source = source === s ? '' : s">{{ SOURCES[s] }}<b>{{ n }}</b></button>
         </div>
+        <span v-else class="upd-count">{{ t("upd.total", upgrades.items.length) }}</span>
+        <button type="button" class="btn ghost" :disabled="!rows.length" @click="toggleAll">{{ t(all ? "pick.none" : "upd.chooseAll") }}</button>
       </div>
 
-      <section ref="listEl" class="list" tabindex="0" :aria-label="t('nav.updates')" @keydown="onKey" @scroll.passive="view.onScroll">
+      <div class="list-box">
+      <section ref="listEl" class="list" :class="{ picking: barShown }" tabindex="0" :aria-label="t('nav.updates')" @keydown="onKey" @scroll.passive="view.onScroll">
         <table v-if="rows.length" role="grid" aria-multiselectable="true" :aria-rowcount="rows.length" :style="{ '--row-h': `${rowH}px`, minWidth: `${cols.minWidth}px` }">
           <TableHead :cols="cols" :sort="sort" @sort="sortBy" />
           <tbody>
@@ -162,15 +167,14 @@ onMounted(() => {
               :key="u.id"
               :aria-rowindex="view.first + i + 1"
               :aria-selected="chosen.has(u.id)"
-              :class="{ spot: spotted === u.id, at: active === u.id }"
+              :class="{ spot: spotted === u.id, picked: chosen.has(u.id), at: active === u.id }"
               @click="(active = u.id), toggle(u)"
               @dblclick="run([u])"
               @contextmenu.prevent.stop="openContext(u, $event)"
             >
               <td v-for="c in cols.columns" :key="c.key" :class="`col-${c.key}`">
                 <div v-if="c.key === 'name'" class="name-cell">
-                  <input type="checkbox" tabindex="-1" :checked="chosen.has(u.id)" :aria-label="u.name" @click.stop @change="toggle(u)" />
-                  <PackageIcon :id="u.id" :source="u.source" :name="u.name" />
+                  <PickIcon :on="chosen.has(u.id)" @pick="(active = u.id), toggle(u)"><PackageIcon :id="u.id" :source="u.source" :name="u.name" /></PickIcon>
                   <span class="text" :title="`${u.name}\n${u.id.slice(u.id.indexOf(':') + 1)}`">{{ u.name }}</span>
                 </div>
                 <template v-else-if="c.key === 'source'">{{ SOURCES[u.source] }}</template>
@@ -209,6 +213,11 @@ onMounted(() => {
           </template>
         </div>
       </section>
+        <PickBar :show="barShown" :text="t('upd.chosen', selected.length)" @clear="chosen = new Set()">
+          <button v-if="savable.length" type="button" class="pick-more" :title="t('dl.saveInfo')" @click="savePackages(savable).catch(report)">{{ t("dl.save", savable.length) }}</button>
+          <button type="button" class="pick-go" @click="run(selected)">{{ t("pick.update", selected.length) }}</button>
+        </PickBar>
+      </div>
       <UpgradeTasks v-if="upgradeJob.tasks.length" />
     </div>
 
@@ -218,18 +227,10 @@ onMounted(() => {
           <h2>{{ t("nav.updates") }}</h2>
         </div>
         <div class="panel-actions">
-          <button type="button" class="btn primary" :disabled="upgradeJob.running || !selected.length" @click="run(selected)">
-            {{ t("upd.selected", selected.length) }}
-          </button>
-          <button type="button" class="btn" :disabled="upgradeJob.running || !rows.length" @click="run(rows)">
+          <button type="button" class="btn primary" :disabled="upgradeJob.running || !rows.length" @click="run(rows)">
             {{ t("upd.all", rows.length) }}
           </button>
         </div>
-        <template v-if="savable.length">
-          <button type="button" class="btn" :disabled="upgradeJob.running" @click="savePackages(savable).catch(report)">{{ t("dl.save", savable.length) }}</button>
-          <p class="note">{{ t("dl.saveInfo") }}</p>
-        </template>
-
         <section v-if="upgrades.sources.length || upgrades.pending.length" class="sources" aria-live="polite">
           <h3>{{ t("src.title") }}</h3>
           <ul>
@@ -240,11 +241,13 @@ onMounted(() => {
             </li>
             <li v-for="s in answered" :key="s.source">
               <span class="source-name">{{ SOURCES[s.source] }}</span><span>{{ s.updates ? t("upd.total", s.updates) : t("src.none") }}</span>
+              <p v-if="s.source === 'winget' && upgrades.wingetDirect">{{ t("proxy.wingetDirect") }}</p>
             </li>
             <li v-if="upgrades.pending.length" class="wait"><span>{{ t("src.asking", names(upgrades.pending.map((source) => ({ source })))) }}</span></li>
           </ul>
           <p class="note">{{ t("upd.limits") }}</p>
         </section>
+        <button type="button" class="link upd-settings" @click="prefsPage = 'apps'">{{ t("upd.settings") }}</button>
       </div>
     </aside>
   </div>

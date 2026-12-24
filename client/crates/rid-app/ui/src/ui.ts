@@ -54,6 +54,9 @@ export function listPlace(trigger: HTMLElement, wanted: number): Record<string, 
   };
 }
 
+/** The page Preferences is open at; `null` while it is closed. */
+export const prefsPage = ref<"general" | "list" | "uninstall" | "apps" | "ai" | null>(null);
+
 /** The context menu on screen. `host` is the open dialog it belongs to: nothing outside a modal dialog can be clicked. */
 export const menu = ref<{ x: number; y: number; items: MenuItem[]; host: Element } | null>(null);
 

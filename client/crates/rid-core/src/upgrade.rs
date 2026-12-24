@@ -1,25 +1,29 @@
 //! Installs a newer version through the package manager that offers it: without a console window, with
 //! what the tool prints passed on as it comes, and with an outcome that says more than an exit code.
 
+use std::ffi::OsString;
 use std::io::Read;
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
-use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Globalization::{CP_OEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject};
-use windows::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+use windows::Win32::System::Threading::{
+    CREATE_NO_WINDOW, CREATE_SUSPENDED, GetExitCodeProcess, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME, TerminateProcess, WaitForSingleObject,
+};
 
 use crate::inventory::Source;
+use crate::proxy::Route;
+use crate::pty::{self, Console};
 use crate::updates::{self, Update};
 
 /// How often output is passed on; in between it is collected.
@@ -42,6 +46,23 @@ pub struct Output {
     pub status: Option<String>,
     /// Bytes of a download. Only from tools that say so; nothing is estimated.
     pub progress: Option<Progress>,
+    /// How far the phase is, where the tool gives that and no bytes.
+    #[serde(default)]
+    pub percent: Option<u8>,
+    /// Set when another phase begins.
+    #[serde(default)]
+    pub phase: Option<Phase>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    #[default]
+    Preparing,
+    Downloading,
+    Installing,
+    /// Another installation has to finish first.
+    Queued,
 }
 
 /// What the user can do about a failure.
@@ -74,25 +95,78 @@ pub struct Done {
 }
 
 /// Installs `update`. `on_output` hears what the tool prints, about ten times a second at most.
-pub fn run(update: &Update, cancel: &AtomicBool, on_output: &mut dyn FnMut(Output)) -> Result<Done, String> {
-    let line = updates::upgrade_line(update).ok_or("no upgrade command for this package")?;
-    run_for(update.source, &line, &[], cancel, on_output)
+pub fn run(update: &Update, route: &Route, cancel: &AtomicBool, on_output: &mut dyn FnMut(Output)) -> Result<Done, String> {
+    let line = updates::upgrade_line(update, route).ok_or("no upgrade command for this package")?;
+    run_for(update.source, &line, &route.env(), true, cancel, on_output)
 }
 
-/// Runs a command line of `source`'s package manager and says how it went.
+/// Runs a command line of `source`'s package manager and says how it went. `installs`: not only a download.
 pub(crate) fn run_for(
     source: Source,
     line: &str,
-    env: &[(&str, &Path)],
+    env: &[(String, OsString)],
+    installs: bool,
     cancel: &AtomicBool,
     on_output: &mut dyn FnMut(Output),
 ) -> Result<Done, String> {
     let mut tail = Tail::default();
-    let (exit_code, cancelled) = run_line(line, env, cancel, &mut |output| {
+    let steps = Steps { source, installs, ..Steps::default() };
+    let (exit_code, cancelled) = run_line(line, env, source == Source::Winget, steps, cancel, &mut |output| {
         tail.add(&output.lines);
         on_output(output);
     })?;
     Ok(judge(source, exit_code, cancelled, &tail.0))
+}
+
+/// Follows which phase a tool is in. WinGet's words come in the user's language, so it is told from their
+/// order: an address, an indicator that moves, and then the next line once the file is there.
+#[derive(Default, Clone)]
+struct Steps {
+    source: Source,
+    installs: bool,
+    phase: Phase,
+    /// An indicator moved since the download was announced.
+    moved: bool,
+}
+
+impl Steps {
+    fn line(&mut self, line: &str) -> Option<Phase> {
+        let line = line.trim();
+        let begins = |words: &[&str]| words.iter().any(|w| line.starts_with(w));
+        let next = match self.source {
+            Source::Winget => {
+                let mut words = line.split_whitespace().rev();
+                let address = words.next().is_some_and(|w| w.starts_with("https://") || w.starts_with("http://")) && words.count() <= 2;
+                if address {
+                    self.moved = false;
+                    Phase::Downloading
+                } else if (self.phase == Phase::Downloading && self.moved) || begins(&["Starting package"]) {
+                    Phase::Installing
+                } else {
+                    return None;
+                }
+            }
+            Source::Pip if begins(&["Downloading "]) => Phase::Downloading,
+            Source::Pip if begins(&["Installing collected packages", "Building wheel"]) => Phase::Installing,
+            Source::Chocolatey if line.contains("Performing other installation steps") || begins(&["Installing "]) => Phase::Installing,
+            Source::Chocolatey if begins(&["Downloading "]) => Phase::Downloading,
+            Source::Scoop if begins(&["Downloading "]) => Phase::Downloading,
+            Source::Scoop if begins(&["Installing ", "Extracting ", "Uninstalling "]) => Phase::Installing,
+            Source::Cargo if begins(&["Downloading ", "Downloaded "]) => Phase::Downloading,
+            Source::Cargo if begins(&["Compiling ", "Installing ", "Replacing "]) => Phase::Installing,
+            Source::Vcpkg if begins(&["Building ", "Installing "]) => Phase::Installing,
+            _ => return None,
+        };
+        self.enter(next)
+    }
+
+    fn enter(&mut self, next: Phase) -> Option<Phase> {
+        if next == self.phase || (next == Phase::Installing && !self.installs) {
+            return None;
+        }
+        self.phase = next;
+        Some(next)
+    }
 }
 
 /// The last lines of the output, for finding out why something failed.
@@ -187,42 +261,95 @@ impl Drop for Handle {
     }
 }
 
-/// Runs `line` with the command processor (Scoop and npm are `.cmd` files) and returns its exit code and
-/// whether it was cancelled. Ends with the tool itself: a program its installer started stays open.
-/// Cancelling ends the tool with everything it started.
-fn run_line(line: &str, env: &[(&str, &Path)], cancel: &AtomicBool, on_output: &mut dyn FnMut(Output)) -> Result<(u32, bool), String> {
-    let err = |e: std::io::Error| e.to_string();
-    let mut command = Command::new(crate::ops::system32("cmd.exe"));
-    command
-        .args(["/d", "/s", "/c"])
-        .raw_arg(format!("\"{line}\""))
-        .env("NO_COLOR", "1")
-        .env("PYTHONIOENCODING", "utf-8")
-        .envs(env.iter().copied())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW.0 | CREATE_SUSPENDED.0);
-    if let Some(dir) = updates::working_dir() {
-        command.current_dir(dir);
-    }
-    let mut child = command.spawn().map_err(err)?;
-    // SAFETY: the job handle is owned below; the process handle belongs to `child`, which outlives the call.
-    // The process is still suspended, so nothing it starts can escape the job.
-    let job = unsafe {
-        let job = CreateJobObjectW(None, None).ok().map(Handle);
-        job.filter(|j| AssignProcessToJobObject(j.0, HANDLE(child.as_raw_handle())).is_ok())
-    };
-    if !resume(child.id()) {
-        let _ = child.kill();
-        return Err("the package manager could not be started".into());
+/// A process at work, with or without a console of its own.
+struct Tool {
+    process: OwnedHandle,
+    pid: u32,
+    outputs: Vec<Box<dyn Read + Send>>,
+    console: Option<Console>,
+    job: Option<Handle>,
+}
+
+impl Tool {
+    fn handle(&self) -> HANDLE {
+        HANDLE(self.process.as_raw_handle())
     }
 
+    fn exit_code(&self) -> Option<u32> {
+        let mut code = 0;
+        // SAFETY: the process handle is owned by `self` and `code` is valid for writing.
+        unsafe { (WaitForSingleObject(self.handle(), 0) == WAIT_OBJECT_0 && GetExitCodeProcess(self.handle(), &mut code).is_ok()).then_some(code) }
+    }
+
+    fn end(&self) {
+        // First, while the processes in the job still tell whose children the others are.
+        crate::procs::kill_descendants(self.pid);
+        // SAFETY: handles this object owns.
+        unsafe {
+            let _ = match &self.job {
+                Some(job) => TerminateJobObject(job.0, 1),
+                None => TerminateProcess(self.handle(), 1),
+            };
+        }
+    }
+}
+
+/// Starts `line` with the command processor (Scoop and npm are `.cmd` files).
+fn start(line: &str, env: &[(String, OsString)], console: bool) -> Result<Tool, String> {
+    let err = |e: std::io::Error| e.to_string();
+    let shell = crate::ops::system32("cmd.exe");
+    let dir = updates::working_dir();
+    let env: Vec<(String, OsString)> = [("NO_COLOR", "1"), ("PYTHONIOENCODING", "utf-8")].map(|(n, v)| (n.into(), v.into())).into_iter().chain(env.iter().cloned()).collect();
+    let in_console = if console { pty::start(&shell, &format!("cmd.exe /d /s /c \"{line}\""), &env, dir.as_deref()) } else { None };
+    let (mut tool, thread) = match in_console {
+        Some(started) => {
+            let s = started.map_err(err)?;
+            (Tool { process: s.process, pid: s.pid, outputs: vec![Box::new(s.output)], console: Some(s.console), job: None }, Some(s.thread))
+        }
+        None => {
+            let mut command = Command::new(shell);
+            command
+                .args(["/d", "/s", "/c"])
+                .raw_arg(format!("\"{line}\""))
+                .envs(env)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .creation_flags(CREATE_NO_WINDOW.0 | CREATE_SUSPENDED.0);
+            if let Some(dir) = dir {
+                command.current_dir(dir);
+            }
+            let mut child = command.spawn().map_err(err)?;
+            let outputs = [child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>), child.stderr.take().map(|p| Box::new(p) as _)];
+            let pid = child.id();
+            (Tool { process: child.into(), pid, outputs: outputs.into_iter().flatten().collect(), console: None, job: None }, None)
+        }
+    };
+    // SAFETY: the job handle is owned by the tool. The process is still suspended, so nothing it starts can
+    // escape the job.
+    tool.job = unsafe {
+        let job = CreateJobObjectW(None, None).ok().map(Handle);
+        job.filter(|j| AssignProcessToJobObject(j.0, tool.handle()).is_ok())
+    };
+    let resumed = match &thread {
+        // SAFETY: the handle of the process's first thread, owned here.
+        Some(thread) => unsafe { ResumeThread(HANDLE(thread.as_raw_handle())) != u32::MAX },
+        None => resume(tool.pid),
+    };
+    if !resumed {
+        tool.end();
+        return Err("the package manager could not be started".into());
+    }
+    Ok(tool)
+}
+
+/// Runs `line` and returns its exit code and whether it was cancelled. Ends with the tool itself: a program
+/// its installer started stays open. Cancelling ends the tool with everything it started.
+fn run_line(line: &str, env: &[(String, OsString)], console: bool, steps: Steps, cancel: &AtomicBool, on_output: &mut dyn FnMut(Output)) -> Result<(u32, bool), String> {
+    let mut tool = start(line, env, console)?;
     let (sender, receiver) = mpsc::channel::<(usize, Vec<u8>)>();
-    let pipes: [Option<Box<dyn Read + Send>>; 2] =
-        [child.stdout.take().map(|p| Box::new(p) as _), child.stderr.take().map(|p| Box::new(p) as _)];
-    for (stream, pipe) in pipes.into_iter().enumerate() {
-        let (Some(mut pipe), sender) = (pipe, sender.clone()) else { continue };
+    for (stream, mut pipe) in std::mem::take(&mut tool.outputs).into_iter().enumerate() {
+        let sender = sender.clone();
         std::thread::spawn(move || {
             let mut buf = [0u8; 8192];
             while let Ok(n) = pipe.read(&mut buf) {
@@ -234,7 +361,7 @@ fn run_line(line: &str, env: &[(&str, &Path)], cancel: &AtomicBool, on_output: &
     }
     drop(sender);
 
-    let mut text = [Splitter::default(), Splitter::default()];
+    let mut text = [Splitter { steps, ..Splitter::default() }, Splitter::default()];
     let mut cancelled = false;
     let mut ended: Option<(u32, Instant)> = None;
     loop {
@@ -267,20 +394,18 @@ fn run_line(line: &str, env: &[(&str, &Path)], cancel: &AtomicBool, on_output: &
         }
         if cancel.load(Ordering::Relaxed) && !cancelled && ended.is_none() {
             cancelled = true;
-            // First, while the processes in the job still tell whose children the others are.
-            crate::procs::kill_descendants(child.id());
-            match &job {
-                // SAFETY: a job handle this function owns.
-                Some(job) => unsafe { drop(TerminateJobObject(job.0, 1)) },
-                None => drop(child.kill()),
-            }
+            tool.end();
         }
         if ended.is_none()
-            && let Some(status) = child.try_wait().map_err(err)?
+            && let Some(code) = tool.exit_code()
         {
-            ended = Some((status.code().unwrap_or(-1) as u32, Instant::now()));
+            ended = Some((code, Instant::now()));
         }
         if let Some((code, at)) = ended {
+            // A console stays open after its program and has to be closed for the output to end.
+            if at.elapsed() > Duration::from_millis(300) {
+                tool.console = None;
+            }
             // A program left running may hold the pipes open; what the tool itself wrote is here by now.
             if closed || at.elapsed() > Duration::from_secs(1) {
                 return Ok((code, cancelled));
@@ -316,6 +441,7 @@ fn resume(pid: u32) -> bool {
 /// Cuts a byte stream into lines, and into the versions of a line that is rewritten with a carriage return.
 #[derive(Default)]
 struct Splitter {
+    steps: Steps,
     bytes: Vec<u8>,
     /// A carriage return came last: with a newline behind it the line is final, otherwise it is rewritten.
     returned: bool,
@@ -353,19 +479,51 @@ impl Splitter {
         self.end(true, out);
     }
 
+    fn enter(&mut self, phase: Phase, out: &mut Output) {
+        if let Some(phase) = self.steps.enter(phase) {
+            Self::begin(phase, out);
+        }
+    }
+
+    /// How far the last phase was says nothing about this one.
+    fn begin(phase: Phase, out: &mut Output) {
+        (out.phase, out.progress, out.percent) = (Some(phase), None, None);
+    }
+
     fn end(&mut self, last: bool, out: &mut Output) {
         let bytes = std::mem::take(&mut self.bytes);
         if bytes.is_empty() {
             return;
         }
-        let text = clean(&decode(&bytes));
+        let raw = decode(&bytes);
+        if let Some((state, percent)) = indicator(&raw) {
+            self.steps.moved |= state > 0;
+            out.percent = (state == 1).then_some(percent);
+        }
+        let text = clean(&raw);
         let text = text.trim_end();
         if text.trim().is_empty() || matches!(text.trim(), "-" | "\\" | "|" | "/") {
             return; // a spinner, or the blanks that wipe one
         }
         if let Some(progress) = progress(text) {
+            self.steps.moved = true;
+            self.enter(Phase::Downloading, out);
             out.progress = Some(progress);
             return;
+        }
+        if let Some(percent) = percent(self.steps.source, text) {
+            self.steps.moved = true;
+            if self.steps.phase == Phase::Preparing {
+                self.enter(Phase::Downloading, out);
+            }
+            out.percent = Some(percent);
+            return;
+        }
+        if let Some(phase) = self.steps.line(text) {
+            Self::begin(phase, out);
+        }
+        if let (Source::Vcpkg, Some(percent)) = (self.steps.source, nth_of(text)) {
+            out.percent = Some(percent);
         }
         let shown: String = redact(text).chars().take(LINE_CHARS).collect();
         if last {
@@ -395,8 +553,14 @@ fn clean(text: &str) -> String {
     while let Some(c) = chars.next() {
         match c {
             '\u{1b}' => match chars.next() {
-                Some('[') => while chars.next().is_some_and(|c| !('@'..='~').contains(&c)) {},
-                Some(']') => while chars.next().is_some_and(|c| c != '\u{7}' && c != '\u{1b}') {},
+                // A console skips cells instead of printing the blanks in them.
+                Some('[') if chars.by_ref().find(|c| ('@'..='~').contains(c)) == Some('C') => out.push(' '),
+                Some('[') => {}
+                Some(']') => {
+                    if chars.by_ref().find(|c| matches!(c, '\u{7}' | '\u{1b}')) == Some('\u{1b}') {
+                        chars.next_if_eq(&'\\');
+                    }
+                }
                 _ => {}
             },
             '\t' => out.push(' '),
@@ -413,12 +577,41 @@ fn progress(text: &str) -> Option<Progress> {
     if let Some((done, total)) = text.trim().strip_prefix("Progress ").and_then(|t| t.split_once(" of ")) {
         return of(done.parse().ok()?, total.parse().ok()?);
     }
-    let sizes = text.trim_start().trim_start_matches(['█', '▉', '▊', '▋', '▌', '▍', '▎', '▏', '▒']);
+    let sizes = text.trim_start().trim_start_matches(BAR);
     if sizes.len() == text.trim_start().len() {
         return None;
     }
     let (done, total) = sizes.split_once(" / ")?;
     of(size(done)?, size(total)?)
+}
+
+const BAR: [char; 9] = ['█', '▉', '▊', '▋', '▌', '▍', '▎', '▏', '▒'];
+
+/// What a program tells the terminal for its icon in the taskbar, the last one in `text`: 0 nothing, 1 a
+/// percentage, 3 busy.
+fn indicator(text: &str) -> Option<(u8, u8)> {
+    let (_, last) = text.rsplit_once("\u{1b}]9;4;")?;
+    let mut parts = last.split(['\u{7}', '\u{1b}']).next()?.split(';');
+    let state = parts.next()?.parse().ok()?;
+    Some((state, parts.next().and_then(|p| p.parse().ok()).unwrap_or(0).min(100)))
+}
+
+/// A bar with only a percentage behind it, or Chocolatey's `Progress: Downloading x 1.0... 42%`.
+fn percent(source: Source, text: &str) -> Option<u8> {
+    let text = text.trim();
+    let told = match source {
+        Source::Chocolatey => text.strip_prefix("Progress: ")?.split_whitespace().find_map(|w| w.strip_suffix('%'))?,
+        _ if text.starts_with(BAR) => text.trim_start_matches(BAR).trim().strip_suffix('%')?,
+        _ => return None,
+    };
+    told.trim().parse().ok().filter(|p| *p <= 100)
+}
+
+/// vcpkg: `Installing 3/12 fmt:x64-windows...`, so two of twelve are done.
+fn nth_of(text: &str) -> Option<u8> {
+    let (n, all) = text.trim().strip_prefix("Installing ")?.split_whitespace().next()?.split_once('/')?;
+    let (n, all): (u32, u32) = (n.parse().ok()?, all.parse().ok()?);
+    (n >= 1 && n <= all).then(|| ((n - 1) * 100 / all) as u8)
 }
 
 fn size(text: &str) -> Option<u64> {
@@ -546,7 +739,7 @@ mod tests {
         let started = Instant::now();
         let mut first = None;
         let mut lines = Vec::new();
-        let (code, cancelled) = run_line("echo one& ping -n 3 127.0.0.1 >nul& echo two 1>&2& exit 7", &[], &AtomicBool::new(false), &mut |o| {
+        let (code, cancelled) = run_line("echo one& ping -n 3 127.0.0.1 >nul& echo two 1>&2& exit 7", &[], false, Steps::default(), &AtomicBool::new(false), &mut |o| {
             first.get_or_insert(started.elapsed());
             lines.extend(o.lines);
         })
@@ -558,7 +751,7 @@ mod tests {
     #[test]
     fn a_program_left_running_does_not_hold_up_the_end() {
         let started = Instant::now();
-        let (code, _) = run_line("start /b ping -n 8 127.0.0.1& exit 0", &[], &AtomicBool::new(false), &mut |_| {}).unwrap();
+        let (code, _) = run_line("start /b ping -n 8 127.0.0.1& exit 0", &[], false, Steps::default(), &AtomicBool::new(false), &mut |_| {}).unwrap();
         assert_eq!(code, 0);
         assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
     }
@@ -567,7 +760,69 @@ mod tests {
     fn cancelling_ends_everything_the_tool_started() {
         let cancel = AtomicBool::new(true);
         let started = Instant::now();
-        let (_, cancelled) = run_line("ping -n 60 127.0.0.1", &[], &cancel, &mut |_| {}).unwrap();
+        let (_, cancelled) = run_line("ping -n 60 127.0.0.1", &[], false, Steps::default(), &cancel, &mut |_| {}).unwrap();
+        assert!(cancelled && started.elapsed() < Duration::from_secs(5));
+    }
+
+    fn steps(source: Source, chunks: &[&str]) -> Vec<Output> {
+        let mut s = Splitter { steps: Steps { source, installs: true, ..Steps::default() }, ..Splitter::default() };
+        chunks
+            .iter()
+            .map(|c| {
+                let mut out = Output::default();
+                s.feed(c.as_bytes(), &mut out);
+                out
+            })
+            .collect()
+    }
+
+    /// What winget 1.30 wrote to a pseudo console, shortened; its words in Chinese, which no rule may rely on.
+    #[test]
+    fn a_console_shows_the_phases_of_winget() {
+        let outs = steps(
+            Source::Winget,
+            &[
+                "\u{1b}[?9001h\u{1b}[?1004h\u{1b}[2J\u{1b}[m\u{1b}]0;C:\\winget.exe\u{7}\u{1b}[?25l\u{1b}[H\u{1b}[?25h已找到 \u{1b}[96m工具 \u{1b}[m[\u{1b}[96mA.B\u{1b}[m] 版本 2.0\r\n许可协议: https://a.example/license\r\n此应用程序由其所有者授权给你。\r\n",
+                "正在下载 \u{1b}[94mhttps://a.example/setup.exe\u{1b}[?25l\u{1b}]9;4;3;0\u{1b}\\\u{1b}[m\u{1b}[38;2;0;120;212m\r\n   - \u{1b}[m\r   \\ ",
+                "\u{1b}[m\r\u{1b}[K\u{1b}[240C\u{1b}]9;4;0;0\u{1b}\\\u{1b}]9;4;1;14\u{1b}\\\r  \u{1b}[38;2;0;120;212m████\u{1b}[25X\u{1b}[m\u{1b}[25C  1024 KB / 6.86 MB\r  ",
+                "\u{1b}[38;2;0;120;212m██████\u{1b}[m  6.86 MB / 6.86 MB\u{1b}]9;4;0;0\u{1b}\\\r\n已成功验证安装程序哈希\r\n正在启动程序包安装...\u{1b}]9;4;3;0\u{1b}\\\r\n   - \r",
+                "\r  \u{1b}]9;4;1;45\u{1b}\\\u{1b}[38;2;0;120;212m████\u{1b}[m  45%\r  ",
+            ],
+        );
+        assert_eq!(outs[0].lines[0], "已找到 工具 [A.B] 版本 2.0");
+        assert_eq!(outs[0].phase, Some(Phase::Downloading), "an address alone could be one");
+        assert_eq!((outs[1].phase, outs[1].lines.last().map(String::as_str)), (None, Some("正在下载 https://a.example/setup.exe")));
+        assert_eq!(outs[2].progress, Some(Progress { done: 1 << 20, total: (6.86 * 1048576.0) as u64 }));
+        assert_eq!((outs[3].phase, outs[3].progress), (Some(Phase::Installing), None));
+        assert_eq!((outs[4].percent, outs[4].progress), (Some(45), None));
+        assert!(outs.iter().flat_map(|o| &o.lines).all(|l| !l.contains(['\u{1b}', '\\'])), "{outs:?}");
+    }
+
+    #[test]
+    fn other_tools_tell_their_phases_too() {
+        let last = |source, chunks: &[&str]| {
+            let outs = steps(source, chunks);
+            (outs.iter().filter_map(|o| o.phase).next_back(), outs.last().unwrap().percent)
+        };
+        assert_eq!(last(Source::Pip, &["Collecting numpy\n  Downloading numpy.whl (12 MB)\nProgress 5 of 10\n"]).0, Some(Phase::Downloading));
+        assert_eq!(last(Source::Pip, &["Progress 10 of 10\n", "Installing collected packages: numpy\n"]).0, Some(Phase::Installing));
+        assert_eq!(last(Source::Chocolatey, &["Progress: Downloading git 2.1... 42%\r\n"]), (Some(Phase::Downloading), Some(42)));
+        assert_eq!(last(Source::Vcpkg, &["Installing 3/12 fmt:x64-windows@10...\n"]), (Some(Phase::Installing), Some(16)));
+        assert_eq!(last(Source::Npm, &["added 5 packages\n"]), (None, None));
+        let mut saving = Splitter { steps: Steps { source: Source::Winget, ..Steps::default() }, ..Splitter::default() };
+        let mut out = Output::default();
+        saving.feed(b"Downloading https://a/b\n  \xe2\x96\x88  1.00 MB / 1.00 MB\nSuccessfully verified\n", &mut out);
+        assert_eq!(out.phase, Some(Phase::Downloading), "a copy that is only saved is not installed");
+    }
+
+    #[test]
+    fn a_command_runs_in_a_console_with_its_environment() {
+        let mut lines = Vec::new();
+        let env = [("RID_TEST_VALUE".to_string(), OsString::from("two words"))];
+        let (code, cancelled) = run_line("echo one& echo %RID_TEST_VALUE%& exit 7", &env, true, Steps::default(), &AtomicBool::new(false), &mut |o| lines.extend(o.lines)).unwrap();
+        assert_eq!((code, cancelled, lines), (7, false, vec!["one".to_string(), "two words".to_string()]));
+        let started = Instant::now();
+        let (_, cancelled) = run_line("ping -n 60 127.0.0.1", &[], true, Steps::default(), &AtomicBool::new(true), &mut |_| {}).unwrap();
         assert!(cancelled && started.elapsed() < Duration::from_secs(5));
     }
 }

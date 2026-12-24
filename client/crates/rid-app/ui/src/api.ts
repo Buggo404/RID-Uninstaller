@@ -92,6 +92,8 @@ export interface UpdatesReport {
   badges: [string, UpdateItem][];
   /** (update id, the program whose icon stands for it) */
   looks: [string, string][];
+  /** A proxy was entered by hand, but WinGet went without it. */
+  winget_direct: boolean;
 }
 
 /** A newer version of RID itself. */
@@ -146,6 +148,12 @@ export const api = {
   installerOf: (id: string) => invoke<InstallerInfo | null>("installer_of", { id }),
   installerHint: (path: string) => invoke<InstallerInfo>("installer_hint", { path }),
   updatesList: () => invoke<UpdatesReport>("updates_list"),
+  proxyState: () => invoke<{ system: string | null; password_saved: boolean; winget: WingetProxy }>("proxy_state"),
+  /** An empty password removes the stored one. */
+  proxyPassword: (password: string) => invoke<void>("proxy_password", { password }),
+  /** Goes through the proxy as entered; without a password the stored one is used if it belongs to it. */
+  proxyTrial: (settings: Prefs["proxy"], password: string) => invoke<ProxyTrial>("proxy_trial", { settings, password }),
+  wingetProxy: (allowed: boolean) => invoke<WingetProxy>("winget_proxy", { allowed }),
   /** Installs updates of the last check, one after another; `upgrade-event` tells how it goes. */
   upgradeRun: (ids: string[], retry: boolean) => invoke<void>("upgrade_run", { ids, retry }),
   /** Saves copies of the newer versions without installing them; told and stopped like `upgradeRun`. */
@@ -376,6 +384,20 @@ export interface AiModel {
   context: number | null;
 }
 
+/** Whether WinGet may be told a proxy: an administrator has to allow it once. */
+export type WingetProxy = "allowed" | "not_allowed" | "too_old" | "missing";
+
+export interface ProxyTrial {
+  /** `null` when the way is direct. */
+  address: string | null;
+  ip: string;
+  country: string;
+  city: string;
+  provider: string;
+  milliseconds: number;
+  sites: { name: string; milliseconds: number | null }[];
+}
+
 export type AiDraft = Prefs["ai"] & { apiKey: string };
 
 /** Backend messages that the window puts in the user's language. */
@@ -395,6 +417,10 @@ const knownMessages: [string, MsgKey][] = [
   ["the portable archive does not have the expected contents", "err.updMismatch"],
   ["the program's folder cannot be written to", "err.updFolder"],
   ["the installer was not started", "err.updInstaller"],
+  ["proxy-incomplete", "proxy.incomplete"],
+  ["proxy-unreachable", "proxy.unreachable"],
+  ["proxy-refused", "proxy.refused"],
+  ["proxy-no-internet", "proxy.noInternet"],
   ["could not be terminated", "err.kill"],
   ["something already exists at the original location", "err.restoreExists"],
   ["the record names a file outside the quarantine", "err.restoreRecord"],

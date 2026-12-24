@@ -22,6 +22,8 @@ pub mod owner;
 pub mod paths;
 pub mod pipe;
 pub mod procs;
+pub mod proxy;
+mod pty;
 pub mod rules;
 pub mod safety;
 pub mod scan;

@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Task, applyEvent, newTask, reset, retryable } from "../src/upgradeTasks.ts";
+import { type Task, applyEvent, newTask, reset, retryable, share, stepsOf } from "../src/upgradeTasks.ts";
 
 const task = (id: string) => newTask({ id, source: "winget", name: id, installed: "1", available: "2" });
-const output = (id: string, o: { lines?: string[]; status?: string; done?: number; total?: number }) => ({
+const output = (id: string, o: { lines?: string[]; status?: string; done?: number; total?: number; percent?: number; phase?: "preparing" | "downloading" | "installing" | "queued" }) => ({
   kind: "output" as const,
   id,
   lines: o.lines ?? [],
   status: o.status ?? null,
   progress: o.total ? { done: o.done ?? 0, total: o.total } : null,
+  percent: o.percent ?? null,
+  phase: o.phase ?? null,
 });
 
 test("progress and speed come only from what was reported", () => {
@@ -50,4 +52,27 @@ test("each outcome is kept apart, and a retry starts clean", () => {
   assert.equal(list[0].advice, "in_use");
   reset(list[0]);
   assert.deepEqual([list[0].state, list[0].exitCode, list[0].advice, list[0].to], ["waiting", null, null, "2"]);
+});
+
+test("the phases fill the bar one after another", () => {
+  const list = [task("a")];
+  const steps = () => stepsOf(list[0]).map((s) => [s.key, s.state, s.percent]);
+  applyEvent(list, { kind: "start", id: "a" }, 0);
+  assert.deepEqual(steps(), [["downloading", "todo", 0], ["installing", "todo", 0]]);
+  applyEvent(list, output("a", { phase: "downloading" }), 10);
+  assert.deepEqual(steps()[0], ["downloading", "now", null], "nobody knows how far it is yet");
+  applyEvent(list, output("a", { done: 25, total: 100 }), 20);
+  assert.deepEqual([steps()[0], share(list[0])], [["downloading", "now", 25], 0.125]);
+  applyEvent(list, output("a", { done: 100, total: 100 }), 30);
+  assert.deepEqual([steps()[0], list[0].progress], [["downloading", "now", 100], null]);
+  applyEvent(list, output("a", { phase: "installing", lines: ["Starting"] }), 40);
+  assert.deepEqual(steps(), [["downloading", "done", 100], ["installing", "now", null]]);
+  applyEvent(list, output("a", { percent: 50 }), 50);
+  assert.deepEqual([steps()[1], share(list[0]), list[0].phaseAt], [["installing", "now", 50], 0.75, 40]);
+  assert.equal(stepsOf(list[0], true).length, 1, "a copy that is saved is not installed");
+});
+
+test("a tool that does not tell its phases has one bar", () => {
+  const npm = newTask({ id: "n", source: "npm", name: "n", installed: "1", available: "2" });
+  assert.deepEqual(stepsOf(npm).map((s) => [s.key, s.percent]), [["working", null]]);
 });

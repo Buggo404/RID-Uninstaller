@@ -63,14 +63,14 @@ In the portable edition, `data` holds your settings and the records of what you 
 | Post-uninstall scan | Review folders, registry entries, services and shortcuts tied to the program you just removed. Each finding shows its evidence. |
 | Leftovers overview | Look for broken references and possible remnants of earlier uninstalls without selecting a program first. |
 | Force removal | Review and remove an app's remaining files and registry entries when its own uninstaller is missing or broken. |
-| Batch and silent uninstall | Select several apps at once. Use silent mode when the original installer supports it. |
+| Batch and silent uninstall | Click a program's icon to pick several and uninstall them together. Ctrl and Shift work as well. Use silent mode when the original installer supports it. |
 | Quarantine | Restore a cleanup batch, set a retention period or opt into permanent deletion. |
 | Install and trace | Run a setup through RID to record file and registry changes for later cleanup. It uses Event Tracing for Windows (ETW), without a custom driver. |
 | Startup | Inspect and manage Run keys, startup folders, scheduled tasks and Store startup entries. Available actions depend on the source. |
 | File Explorer | Enable context menu actions to uninstall an app from its shortcut or install and trace a setup file. |
 | Ask AI | Ask about a program, a startup entry or an item in the uninstall wizard. Use the project server or your own OpenAI-compatible provider. |
 | Command line | List, scan, uninstall and restore from scripts with `rid.exe`. Use JSON output and exit codes to distinguish different outcomes. |
-| Software updates | Check WinGet, Scoop, Chocolatey, npm, pip, Cargo, .NET tools and vcpkg. Update one package, a selection or all, with live output and without console windows. For WinGet and pip, you can also save the installer without running it. The page shows what each source answered and why one could not be read. |
+| Software updates | Check WinGet, Scoop, Chocolatey, npm, pip, Cargo, .NET tools and vcpkg. Update one package, a selection or all, with live output and without console windows. For WinGet and pip, you can also save the installer without running it. The page shows what each source answered and why one could not be read, and how far each download and installation is. Under **Preferences → Software updates** you can update several at once and set a proxy. |
 | Installer detection | Recognize MSI, Inno Setup, NSIS, InstallShield, WiX Burn, Squirrel and other formats. RID suggests silent switches where known. |
 
 The interface supports English, Simplified Chinese, Brazilian Portuguese, Spanish and Russian. Choose a light or dark theme, or follow Windows.
@@ -115,6 +115,7 @@ RID's window runs with your ordinary rights. Work that needs an administrator, s
 | Looking up cleanup rules | RID sends a key derived from the selected program's name and the cached rule revision to the rules server. |
 | Checking for RID updates | RID fetches release details and, when updating, downloads the new version. It does not send your installed-program list for this check. |
 | Checking or installing package updates | Package managers contact their configured sources. RID also queries crates.io and NuGet by package name for Cargo and .NET tools. |
+| Testing the proxy | RID asks Cloudflare and ipwho.is for your public address and its region, and tries to reach WinGet, GitHub, PyPI and npm. Only when you click **Test**. |
 | Choosing **Ask AI** | Depending on the item, RID sends details such as its name, publisher, version, path, command line, scan evidence and up to 40 file or folder names. It replaces the current profile path with `%USERPROFILE%`. |
 
 The project server forwards questions to its configured AI provider and caches answers. Set **Preferences → AI service** to send questions directly to your own provider instead: enter its address and key, fetch the list of models, pick one and test it. Context length, output limit, temperature, reasoning effort and other options are under **Advanced**. The API key is stored in Windows Credential Manager and only sent to the address it was saved for.
@@ -269,14 +270,14 @@ RID 是一款适用于 Windows 10 / 11（x64）的免费开源卸载工具。使
 | 卸载后扫描 | 查找与刚卸载的程序有关的文件夹、注册表项、服务和快捷方式，逐项显示依据。 |
 | 残留总览 | 不必先选中程序，也能查找失效引用和以前卸载软件时可能留下的内容。 |
 | 强制删除 | 卸载器损坏或丢失时，检查并清理程序留下的文件和注册表项。 |
-| 批量与静默卸载 | 一次选择多个程序。原安装程序支持时，可以使用静默模式。 |
+| 批量与静默卸载 | 点击程序图标即可多选并一起卸载，也可使用 Ctrl 和 Shift 选择。原安装程序支持时，可以使用静默模式。 |
 | 隔离区 | 按批次还原、设置保留时长，也可以选择永久删除。 |
 | 安装并追踪 | 通过 RID 运行安装包，记录文件和注册表变化，供日后清理。使用 Windows 自带的事件追踪（ETW），无需另装驱动。 |
 | 启动项 | 查看和管理注册表 Run 项、启动文件夹、计划任务和商店应用的启动项。可用操作取决于来源。 |
 | 资源管理器右键菜单 | 启用后，可右键快捷方式卸载对应程序，或右键安装包选择“安装并追踪”。 |
 | 询问 AI | 分析程序、启动项或卸载向导中的残留项。可使用项目服务，也可配置自己的 OpenAI 兼容接口。 |
 | 命令行 | 使用 `rid.exe` 枚举、扫描、卸载和还原。脚本可通过 JSON 输出和退出码区分执行结果。 |
-| 软件更新 | 统一检查 WinGet、Scoop、Chocolatey、npm、pip、Cargo、.NET 工具和 vcpkg 的更新，可更新单项、所选项目或全部，不弹出命令行窗口，实时显示输出。WinGet 和 pip 的安装包还可以只下载、不安装。页面会列出每个来源的检查结果，来源无法读取时会说明原因。 |
+| 软件更新 | 统一检查 WinGet、Scoop、Chocolatey、npm、pip、Cargo、.NET 工具和 vcpkg 的更新，可更新单项、所选项目或全部，不弹出命令行窗口，实时显示输出。WinGet 和 pip 的安装包还可以只下载、不安装。页面会列出每个来源的检查结果，来源无法读取时会说明原因，并分别显示下载和安装进度。在**首选项 → 软件更新**中可以开启并行更新和设置代理。 |
 | 安装方式识别 | 识别 MSI、Inno Setup、NSIS、InstallShield、WiX Burn、Squirrel 等格式，在已知时提供静默参数。 |
 
 界面支持英文、简体中文、巴西葡萄牙语、西班牙语和俄语。可选择浅色、深色或跟随 Windows。
@@ -321,6 +322,7 @@ RID 的窗口以普通权限运行。清理受保护的位置、修改计算机�
 | 查询残留规则 | 向规则服务器发送由所选程序名称生成的键和本地缓存的规则修订号。 |
 | 检查 RID 自身更新 | 获取版本信息，更新时下载新版本。此检查不会上传已安装程序列表。 |
 | 检查或安装软件包更新 | 包管理器会访问各自配置的软件源。RID 还会按包名向 crates.io 和 NuGet 查询 Cargo 和 .NET 工具的版本。 |
+| 测试代理 | 通过 Cloudflare 和 ipwho.is 查询出口 IP 和地区，并尝试访问 WinGet、GitHub、PyPI 和 npm。只在点击“测试”时进行。 |
 | 主动选择“询问 AI” | 根据询问对象，可能发送名称、发布者、版本、路径、命令行、扫描依据，以及最多 40 个文件或文件夹名称。当前用户的个人目录路径会替换为 `%USERPROFILE%`。 |
 
 项目服务器会将问题转发给配置的 AI 服务商，并缓存回答。在**首选项 → AI 服务**中配置自己的服务后，问题改为直接发给该服务：填写接口地址和密钥，获取模型列表，选择模型并测试即可。上下文长度、最大输出、温度、推理强度等选项在**高级设置**中。API 密钥保存在 Windows 凭据管理器中，只会发给保存时对应的地址。

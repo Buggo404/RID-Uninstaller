@@ -20,6 +20,9 @@ export type Advice =
   | "reboot"
   | "declined";
 
+/** Told by the package manager; `queued` while another installation has to finish first. */
+export type Phase = "preparing" | "downloading" | "installing" | "queued";
+
 export interface Progress {
   done: number;
   total: number;
@@ -38,7 +41,7 @@ export interface UpgradeResult {
 
 export type UpgradeEvent =
   | { kind: "start"; id: string }
-  | { kind: "output"; id: string; lines: string[]; status: string | null; progress: Progress | null }
+  | { kind: "output"; id: string; lines: string[]; status: string | null; progress: Progress | null; percent: number | null; phase: Phase | null }
   | ({ kind: "end" } & UpgradeResult);
 
 export interface Task {
@@ -60,6 +63,10 @@ export interface Task {
   status: string;
   /** A download under way, in bytes; only while the package manager reports one. */
   progress: Progress | null;
+  phase: Phase;
+  phaseAt: number | null;
+  /** How far the phase is, 0 to 100, when that is known. */
+  percent: number | null;
   /** Bytes per second over the last few seconds, once there is enough to tell. */
   speed: number | null;
   samples: { at: number; done: number }[];
@@ -87,6 +94,9 @@ export const newTask = (u: { id: string; source: SourceName; name: string; insta
   dropped: 0,
   status: "",
   progress: null,
+  phase: "preparing",
+  phaseAt: null,
+  percent: null,
   speed: null,
   samples: [],
   startedAt: null,
@@ -122,7 +132,7 @@ export function applyEvent(tasks: Task[], event: UpgradeEvent, now: number) {
   if (!task) return;
   if (event.kind === "start") {
     task.state = "running";
-    task.startedAt = now;
+    task.startedAt = task.phaseAt = now;
   } else if (event.kind === "output") {
     task.log.push(...event.lines);
     const extra = task.log.length - LOG_LINES;
@@ -132,9 +142,41 @@ export function applyEvent(tasks: Task[], event: UpgradeEvent, now: number) {
     }
     if (event.status !== null) task.status = event.status;
     else if (event.lines.length) task.status = "";
+    if (event.phase && event.phase !== task.phase) {
+      setProgress(task, null, now);
+      Object.assign(task, { phase: event.phase, phaseAt: now, percent: null });
+    }
     if (event.progress || event.lines.length) setProgress(task, event.progress, now);
+    if (event.progress) task.percent = Math.floor((event.progress.done * 100) / event.progress.total);
+    else if (event.percent !== null) task.percent = event.percent;
   } else {
     setProgress(task, null, now);
     Object.assign(task, { state: event.state, exitCode: event.exit_code, reboot: event.reboot, advice: event.advice, message: event.message, folder: event.folder, status: "" });
   }
+}
+
+/** The sources that say when the download is over and the installation begins. */
+const TELLS_PHASES: SourceName[] = ["winget", "pip", "chocolatey", "scoop"];
+
+export interface Step {
+  key: "downloading" | "installing" | "working";
+  state: "todo" | "now" | "done";
+  /** 0 to 100, or `null` when nobody knows. */
+  percent: number | null;
+}
+
+/** The parts of an update for its progress bar. A tool that does not tell its phases has one part only. */
+export function stepsOf(task: Pick<Task, "source" | "phase" | "percent" | "state">, saving = false): Step[] {
+  if (!TELLS_PHASES.includes(task.source)) return [{ key: "working", state: "now", percent: task.percent }];
+  const at = task.phase === "installing" ? 1 : task.phase === "downloading" ? 0 : -1;
+  const step = (key: Step["key"], n: number): Step => ({ key, state: n < at ? "done" : n === at ? "now" : "todo", percent: n < at ? 100 : n === at ? task.percent : 0 });
+  return saving ? [step("downloading", 0)] : [step("downloading", 0), step("installing", 1)];
+}
+
+/** How much of a task is done, 0 to 1, for the bar over all of them. */
+export function share(task: Pick<Task, "source" | "phase" | "percent" | "state">, saving = false): number {
+  if (task.state === "waiting") return 0;
+  if (task.state !== "running") return 1;
+  const steps = stepsOf(task, saving);
+  return steps.reduce((sum, s) => sum + (s.state === "todo" ? 0 : (s.percent ?? 0)), 0) / (100 * steps.length);
 }
