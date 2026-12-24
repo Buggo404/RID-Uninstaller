@@ -10,6 +10,8 @@ use windows::core::{HSTRING, PWSTR};
 
 /// The key of the user's own AI provider.
 pub const AI_KEY: &str = "Rid Uninstaller/ai-api-key";
+/// The password of the proxy for updates.
+pub const PROXY_PASSWORD: &str = "Rid Uninstaller/update-proxy";
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()

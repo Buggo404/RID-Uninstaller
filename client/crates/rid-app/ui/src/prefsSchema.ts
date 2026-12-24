@@ -28,6 +28,11 @@ export const defaults = {
   downloadFolder: "",
   /** How long downloads are kept. Copies are saved because the user asked, so they stay unless told otherwise. */
   downloadKeep: "never" as "7" | "30" | "90" | "never",
+  /** Updates of other software run a few at a time instead of one after another. */
+  parallelUpdates: false,
+  parallelCount: 3,
+  /** How updates of other software reach the internet. A password is not here: Credential Manager has it. */
+  proxy: { mode: "auto" as "off" | "auto" | "manual", host: "127.0.0.1", port: 0, username: "" },
   columns: { size: true, date: true, publisher: false, version: false, update: false, traced: true },
   showUpdates: true,
   updates: "collapsed" as "collapsed" | "expanded" | "always",
@@ -111,6 +116,9 @@ export function migrate(saved: Record<string, unknown> | null): Prefs {
   if (ai && typeof ai === "object" && typeof ai.enabled !== "boolean") {
     out.ai.enabled = Boolean(String(ai.baseUrl ?? "").trim() || String(ai.model ?? "").trim());
   }
+  if (!(Number.isInteger(out.parallelCount) && out.parallelCount >= 2 && out.parallelCount <= 6)) out.parallelCount = defaults.parallelCount;
+  if (!["off", "auto", "manual"].includes(out.proxy.mode)) out.proxy.mode = defaults.proxy.mode;
+  if (!(Number.isInteger(out.proxy.port) && out.proxy.port >= 0 && out.proxy.port <= 65535)) out.proxy.port = 0;
   for (const key of Object.keys(aiLimits) as (keyof typeof aiLimits)[]) {
     const [least, most] = aiLimits[key];
     const whole = key === "temperature" || Number.isInteger(out.ai[key]);

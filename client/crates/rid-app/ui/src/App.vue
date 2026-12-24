@@ -17,6 +17,8 @@ import PrefsDialog from "./PrefsDialog.vue";
 import PromptDialog from "./PromptDialog.vue";
 import RSelect from "./RSelect.vue";
 import {
+  clearPicks,
+  picking,
   type ListCategory,
   type StartupGroup,
   category,
@@ -50,7 +52,7 @@ import StartupView from "./StartupView.vue";
 import TraceDialog from "./TraceDialog.vue";
 import UpdateDialog from "./UpdateDialog.vue";
 import UpdatesView from "./UpdatesView.vue";
-import { asking, confirmBox, menu, notify, prompt, showMenu } from "./ui";
+import { asking, confirmBox, menu, notify, prompt, showMenu, prefsPage } from "./ui";
 import logo from "../../icons/128x128.png";
 import UninstallerView from "./UninstallerView.vue";
 import { finished as finishedTask } from "./upgradeTasks";
@@ -114,7 +116,6 @@ function onSearchPointer(e: PointerEvent) {
   e.preventDefault();
   openGlobal();
 }
-const showPrefs = ref(false);
 const showHistory = ref(false);
 const about = ref<HTMLDialogElement>();
 const tracedDialog = ref<HTMLDialogElement>();
@@ -204,7 +205,7 @@ const menus = computed<{ label: string; items: MenuItem[] }[]>(() => [
       },
       { sep: true },
       { label: t("tools.history"), run: () => (showHistory.value = true) },
-      { label: t("tools.prefs"), run: () => (showPrefs.value = true) },
+      { label: t("tools.prefs"), run: () => (prefsPage.value = "general") },
     ],
   },
   {
@@ -361,6 +362,7 @@ function onKey(e: KeyboardEvent) {
     if (menu.value) return (menu.value = null);
     if (openMenu.value) return (openMenu.value = false);
     if (filter.value) return act(() => ((filter.value = ""), uninstaller.value?.focusList()));
+    if (view.value === "uninstaller" && picking.value) return act(clearPicks);
   }
   if (ctrl && view.value === "uninstaller" && e.key.toLowerCase() === "g") return act(jump.google);
   if (ctrl && view.value === "uninstaller" && e.key.toLowerCase() === "r") return act(jump.registry);
@@ -530,7 +532,7 @@ onUnmounted(() => removeEventListener("keydown", onKey));
           <span class="nav-text">{{ t("nav.bug") }}</span>
         </button>
       </div>
-      <button type="button" class="nav" :title="tip(t('tb.prefs'))" @click="showPrefs = true">
+      <button type="button" class="nav" :title="tip(t('tb.prefs'))" @click="prefsPage = 'general'">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="glyphs.prefs" /></svg>
         <span class="nav-text">{{ t("tb.prefs") }}</span>
       </button>
@@ -631,7 +633,7 @@ onUnmounted(() => removeEventListener("keydown", onKey));
     </div>
 
     <UpdateDialog v-if="own.open && own.release" @close="own.open = false" />
-    <PrefsDialog v-if="showPrefs" @close="showPrefs = false" />
+    <PrefsDialog v-if="prefsPage" @close="prefsPage = null" />
     <GlobalSearch ref="globalSearch" @page="searchPage" />
 
     <dialog ref="about" class="dialog prompt" aria-labelledby="about-title">

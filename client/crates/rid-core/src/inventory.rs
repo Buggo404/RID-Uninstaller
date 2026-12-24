@@ -95,7 +95,7 @@ fn timed<T>(what: &str, work: impl FnOnce() -> T) -> T {
     result
 }
 
-fn registry_apps() -> (Vec<App>, Vec<String>) {
+pub(crate) fn registry_apps() -> (Vec<App>, Vec<String>) {
     let (mut apps, mut warnings) = (Vec::new(), Vec::new());
     let (user_hive, user_prefix) = crate::elevation::current_user_hive();
     let machine = RegKey::predef(HKEY_LOCAL_MACHINE);

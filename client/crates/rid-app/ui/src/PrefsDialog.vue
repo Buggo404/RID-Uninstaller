@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from "vue";
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { open } from "@tauri-apps/plugin-dialog";
 import AiPrefs from "./AiPrefs.vue";
 import { api, formatSize, localMessage } from "./api";
 import { type MsgKey, t } from "./i18n";
 import PrefRow from "./PrefRow.vue";
+import ProxyPrefs from "./ProxyPrefs.vue";
 import { prefs, saveError, savePrefs } from "./prefs";
 import RSelect from "./RSelect.vue";
-import { confirmBox } from "./ui";
+import Segmented from "./Segmented.vue";
+import { confirmBox, prefsPage } from "./ui";
 
 const emit = defineEmits<{ close: [] }>();
 const dialog = ref<HTMLDialogElement>();
@@ -18,11 +20,11 @@ const sections = [
   { id: "general", key: "prefs.general", icon: "M4 7h10 M18 7h2 M4 12h4 M12 12h8 M4 17h12 M16 5v4 M10 10v4 M18 15v4" },
   { id: "list", key: "prefs.listSearch", icon: "M4 6h16 M4 12h10 M4 18h7 M16.5 18.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z M18.5 20.5l2 2" },
   { id: "uninstall", key: "prefs.uninstallQuarantine", icon: "M4 8h16v11H4z M3 4h18v4H3z M10 12h4" },
-  { id: "updates", key: "prefs.updatesDownloads", icon: "M20 12a8 8 0 1 1-2.3-5.7 M20 4v5h-5" },
+  { id: "apps", key: "prefs.softwareUpdates", icon: "M20 12a8 8 0 1 1-2.3-5.7 M20 4v5h-5" },
   { id: "ai", key: "prefs.aiService", icon: "M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z M18 15l.9 2.1 2.1.9-2.1.9L18 21l-.9-2.1-2.1-.9 2.1-.9z" },
 ] as const;
 type Section = (typeof sections)[number]["id"];
-const section = ref<Section>("general");
+const section = ref<Section>(prefsPage.value ?? "general");
 const sectionOptions = computed(() => sections.map((s) => ({ value: s.id, label: t(s.key as MsgKey) })));
 const sectionTitle = computed(() => t(sections.find((s) => s.id === section.value)!.key as MsgKey));
 
@@ -110,10 +112,19 @@ async function cleanDownloads() {
 
 /** Stays mounted while other pages are looked at, so that nothing typed there is lost. */
 const aiPrefs = ref<InstanceType<typeof AiPrefs>>();
+const proxyPrefs = ref<InstanceType<typeof ProxyPrefs>>();
+/** Mounted when first looked at: it asks WinGet about its settings. */
+const appsSeen = ref(false);
+watch(section, (s) => s === "apps" && (appsSeen.value = true), { immediate: true });
+/** The form of this page that has to be applied. */
+const editor = computed(() => (section.value === "ai" ? aiPrefs.value : section.value === "apps" ? proxyPrefs.value : undefined));
 
-/** Closing with AI changes not applied asks first; everything else is already saved. */
+const lanes = (["2", "3", "4", "5", "6"] as const).map((value) => ({ value, label: value }));
+const laneCount = computed({ get: () => String(prefs.parallelCount) as (typeof lanes)[number]["value"], set: (n) => (prefs.parallelCount = Number(n)) });
+
+/** Closing with changes not applied asks first; everything else is already saved. */
 async function requestClose() {
-  if (aiPrefs.value?.dirty && !(await confirmBox(t("prefs.unsaved")))) return;
+  if ((aiPrefs.value?.dirty || proxyPrefs.value?.dirty) && !(await confirmBox(t("prefs.unsaved")))) return;
   dialog.value?.close();
 }
 
@@ -181,6 +192,13 @@ onUnmounted(() => returnFocus?.isConnected && returnFocus.focus());
             </PrefRow>
             <p v-if="contextMenu.error" class="pref-error" role="alert">{{ contextMenu.error }}</p>
           </section>
+          <section class="pref-group">
+            <h4>{{ t("prefs.groupRid") }}</h4>
+            <PrefRow :label="t('prefs.checkRid')" for="pref-rid"><input id="pref-rid" v-model="prefs.checkUpdates" class="switch" type="checkbox" role="switch" /></PrefRow>
+            <PrefRow :label="t('prefs.autoUpdate')" for="pref-auto">
+              <input id="pref-auto" v-model="prefs.autoUpdate" class="switch" type="checkbox" role="switch" :disabled="!prefs.checkUpdates" />
+            </PrefRow>
+          </section>
         </template>
 
         <template v-else-if="section === 'list'">
@@ -220,20 +238,18 @@ onUnmounted(() => returnFocus?.isConnected && returnFocus.focus());
           </section>
         </template>
 
-        <template v-else-if="section === 'updates'">
+        <div v-if="appsSeen" v-show="section === 'apps'" class="pref-page">
           <section class="pref-group">
-            <h4>{{ t("prefs.groupRid") }}</h4>
-            <PrefRow :label="t('prefs.checkRid')" for="pref-rid"><input id="pref-rid" v-model="prefs.checkUpdates" class="switch" type="checkbox" role="switch" /></PrefRow>
-            <PrefRow :label="t('prefs.autoUpdate')" for="pref-auto">
-              <input id="pref-auto" v-model="prefs.autoUpdate" class="switch" type="checkbox" role="switch" :disabled="!prefs.checkUpdates" />
-            </PrefRow>
-          </section>
-          <section class="pref-group">
-            <h4>{{ t("prefs.groupApps") }}</h4>
-            <PrefRow :label="t('prefs.checkAppUpdates')" :desc="t('prefs.checkAppUpdatesDesc')" for="pref-apps">
+            <h4>{{ t("prefs.groupUpdating") }}</h4>
+            <PrefRow :label="t('prefs.checkAtStart')" :desc="t('prefs.checkAppUpdatesDesc')" for="pref-apps">
               <input id="pref-apps" v-model="prefs.checkAppUpdates" class="switch" type="checkbox" role="switch" />
             </PrefRow>
+            <PrefRow :label="t('prefs.parallel')" :desc="t('prefs.parallelDesc')" for="pref-parallel">
+              <input id="pref-parallel" v-model="prefs.parallelUpdates" class="switch" type="checkbox" role="switch" />
+            </PrefRow>
+            <PrefRow v-if="prefs.parallelUpdates" :label="t('prefs.parallelCount')"><Segmented v-model="laneCount" class="narrow" :options="lanes" :label="t('prefs.parallelCount')" /></PrefRow>
           </section>
+          <ProxyPrefs ref="proxyPrefs" />
           <section class="pref-group">
             <h4>{{ t("dl.group") }}</h4>
             <PrefRow :label="t('dl.folder')" :desc="t('dl.folderDesc')" wide>
@@ -250,7 +266,7 @@ onUnmounted(() => returnFocus?.isConnected && returnFocus.focus());
             <p v-if="downloads.done" class="pref-ok" role="status">{{ downloads.done }}</p>
             <p v-if="downloads.error" class="pref-error" role="alert">{{ downloads.error }}</p>
           </section>
-        </template>
+        </div>
 
         <AiPrefs v-show="section === 'ai'" ref="aiPrefs" />
       </div>
@@ -260,17 +276,17 @@ onUnmounted(() => returnFocus?.isConnected && returnFocus.focus());
           {{ t("prefs.saveFailed", saveError) }}
           <button type="button" class="btn" @click="savePrefs">{{ t("prefs.retry") }}</button>
         </p>
-        <template v-if="section === 'ai' && aiPrefs">
-          <p v-if="aiPrefs.error" class="pref-error" role="alert">{{ aiPrefs.error }}</p>
-          <span v-else-if="aiPrefs.dirty" class="pref-desc">{{ t("ai.unapplied") }}</span>
-          <span v-else-if="aiPrefs.done" class="trial-line" role="status"><i class="dot ok"></i>{{ t("prefs.saved") }}</span>
+        <template v-if="editor">
+          <p v-if="editor.error" class="pref-error" role="alert">{{ editor.error }}</p>
+          <span v-else-if="editor.dirty" class="pref-desc">{{ t("ai.unapplied") }}</span>
+          <span v-else-if="editor.done" class="trial-line" role="status"><i class="dot ok"></i>{{ t("prefs.saved") }}</span>
         </template>
         <span class="spacer"></span>
-        <template v-if="section === 'ai' && aiPrefs?.dirty">
-          <button type="button" class="btn" :disabled="aiPrefs.busy" @click="aiPrefs.revert">{{ t("prefs.revert") }}</button>
-          <button type="submit" form="ai-prefs" class="btn primary" :disabled="aiPrefs.busy">{{ t("prefs.apply") }}</button>
+        <template v-if="editor?.dirty">
+          <button type="button" class="btn" :disabled="editor.busy" @click="editor.revert">{{ t("prefs.revert") }}</button>
+          <button type="submit" :form="section === 'ai' ? 'ai-prefs' : 'proxy-prefs'" class="btn primary" :disabled="editor.busy">{{ t("prefs.apply") }}</button>
         </template>
-        <button type="button" class="btn" :class="{ primary: !(section === 'ai' && aiPrefs?.dirty) }" autofocus @click="requestClose">{{ t("btn.close") }}</button>
+        <button type="button" class="btn" :class="{ primary: !editor?.dirty }" autofocus @click="requestClose">{{ t("btn.close") }}</button>
       </footer>
     </div>
   </dialog>

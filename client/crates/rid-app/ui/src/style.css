@@ -16,6 +16,8 @@
   --accent-hover: #45464d;
   --accent-soft: rgb(0 0 0 / 9%);
   --on-accent: #fff;
+  /* What is picked for a common action: the one place with a hue of its own. */
+  --pick: #2f6fe0;
   --danger: #d6404d;
   --ok: #2f9e60;
   --warn: #b26a00;
@@ -44,6 +46,7 @@
   --accent-hover: #f0f1f3;
   --accent-soft: rgb(255 255 255 / 13%);
   --on-accent: #17181b;
+  --pick: #4c8bf5;
   --danger: #eb5a65;
   --ok: #4cb782;
   --warn: #e0a23c;
@@ -394,6 +397,20 @@ a {
   min-height: 0;
 }
 
+/* Holds the list and, over its end, the bar with what is picked. */
+.list-box {
+  position: relative;
+  container-type: inline-size;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.list.picking {
+  padding-bottom: 64px;
+}
+
 .list {
   flex: 1;
   min-width: 0;
@@ -555,6 +572,181 @@ a {
 
 .list tbody tr[aria-selected="true"] {
   background: var(--active);
+}
+
+.list tbody tr.picked {
+  background: color-mix(in srgb, var(--pick), transparent 90%);
+}
+
+.list tbody tr.picked:hover {
+  background: color-mix(in srgb, var(--pick), transparent 85%);
+}
+
+/* The icon turns into a check mark; pointing at a row shows that it can. */
+.pick {
+  position: relative;
+  display: grid;
+  flex: none;
+}
+
+/* Easier to hit than the icon alone. */
+.pick::before {
+  content: "";
+  position: absolute;
+  inset: -10px -7px;
+}
+
+.pick .app-icon {
+  transition:
+    opacity 0.16s var(--ease),
+    scale 0.2s var(--ease);
+}
+
+.pick-mark {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  border-radius: 6px;
+  background: var(--pick);
+  color: #fff;
+  opacity: 0;
+  scale: 0.6;
+  transition:
+    opacity 0.14s var(--ease),
+    scale 0.26s var(--spring);
+}
+
+.pick-mark svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 2.1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.list tbody tr:hover .pick:not(.on) .pick-mark {
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1.5px var(--border-strong);
+  color: var(--faint);
+  opacity: 1;
+  scale: 1;
+}
+
+.list tbody tr .pick:not(.on):hover .pick-mark {
+  box-shadow: inset 0 0 0 1.5px var(--pick);
+  color: var(--pick);
+}
+
+.pick.on .pick-mark {
+  opacity: 1;
+  scale: 1;
+}
+
+.pick.on .app-icon,
+.list tbody tr:hover .pick .app-icon {
+  opacity: 0;
+  scale: 0.8;
+}
+
+.pick-dock {
+  position: absolute;
+  right: 14px;
+  bottom: 12px;
+  left: 14px;
+  z-index: 2;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.pick-bar {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  width: min(100%, 520px);
+  padding: 6px;
+  border-radius: 11px;
+  background: var(--accent);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 24%);
+  color: var(--on-accent);
+  pointer-events: auto;
+}
+
+.pick-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pick-bar button {
+  flex: none;
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  white-space: nowrap;
+  transition: background-color 0.15s var(--ease);
+}
+
+.pick-bar button:hover {
+  background: color-mix(in srgb, currentcolor, transparent 86%);
+}
+
+.pick-bar button:focus-visible {
+  outline-color: currentcolor;
+}
+
+.pick-bar .pick-go {
+  background: var(--on-accent);
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.pick-bar .pick-go:hover {
+  background: color-mix(in srgb, var(--on-accent), var(--accent) 12%);
+}
+
+.pick-bar .pick-clear {
+  display: grid;
+  place-content: center;
+  width: 30px;
+  padding: 0;
+}
+
+.pick-clear svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+/* Too narrow for all of it: the second action is in the context menu as well. */
+@container (max-width: 400px) {
+  .pick-more {
+    display: none;
+  }
+}
+
+.pick-bar-enter-active,
+.pick-bar-leave-active {
+  transition:
+    opacity 0.18s var(--ease),
+    translate 0.3s var(--spring);
+}
+
+.pick-bar-enter-from,
+.pick-bar-leave-to {
+  opacity: 0;
+  translate: 0 14px;
 }
 
 .name-cell {

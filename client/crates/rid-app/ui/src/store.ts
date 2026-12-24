@@ -132,6 +132,14 @@ export const rows = computed<Row[]>(() => {
 
 export const selection = computed(() => rows.value.map((r) => r.app).filter((a) => selected.has(a.id)));
 export const current = computed(() => (selection.value.length === 1 ? selection.value[0] : null));
+/** Set by picking a first program for several; looking at one by a click on its row does not. */
+export const pickedFirst = ref(false);
+/** Several programs are being picked: a click on a row adds it or takes it out, and nothing picked is lost by it. */
+export const picking = computed(() => selection.value.length > 1 || (pickedFirst.value && selection.value.length === 1));
+export function clearPicks() {
+  selected.clear();
+  pickedFirst.value = false;
+}
 export const totalKb = computed(() => rows.value.reduce((sum, r) => sum + (sizeOf(r.app) ?? 0), 0));
 
 export function setOpen(row: Row, open: boolean) {
@@ -309,6 +317,7 @@ export const upgrades = reactive({
   pending: [] as SourceName[],
   /** Update id to the id of the program whose icon stands for it. */
   looks: new Map<string, string>(),
+  wingetDirect: false,
   loading: false,
   /** Checked at least once (finding nothing counts), and why the last check failed. */
   checked: false,
@@ -436,6 +445,7 @@ export function refreshUpdates(): Promise<void> {
       upgrades.error = "";
       upgrades.items = uniqueUpdates(report.updates);
       upgrades.sources = report.sources;
+      upgrades.wingetDirect = report.winget_direct;
       upgrades.looks = new Map([...upgrades.looks, ...report.looks]);
       const apps = new Map(inv.value.apps.map((a) => [a.id, a]));
       for (const app of apps.values()) app.update = null;

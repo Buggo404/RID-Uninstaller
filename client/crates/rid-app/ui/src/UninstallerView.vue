@@ -5,13 +5,18 @@ import { type App, type InstallerInfo, SOURCES, api, appIcon, formatSize } from 
 import { useColumns } from "./columns";
 import { type MsgKey, lang, locales, t } from "./i18n";
 import { type SortKey, prefs } from "./prefs";
-import { type Row, category, current, filter, isRecent, loading, rows, selected, selection, setOpen, sizeOf, spotlight, start } from "./store";
+import PickBar from "./PickBar.vue";
+import PickIcon from "./PickIcon.vue";
+import { type Row, category, clearPicks, pickedFirst, picking, current, filter, isRecent, loading, rows, selected, selection, setOpen, sizeOf, spotlight, start } from "./store";
 import TableHead from "./TableHead.vue";
 import { showMenu } from "./ui";
 
 const listEl = ref<HTMLElement>();
 const brokenIcons = ref(new Set<string>());
+/** Where a range starts, what was picked besides it, and the row the keyboard is on. */
 let anchor: string | null = null;
+let besides = new Set<string>();
+const cursor = ref<string | null>(null);
 
 defineExpose({ focusList: () => listEl.value?.focus() });
 
@@ -41,12 +46,15 @@ onMounted(() => listEl.value && resized.observe(listEl.value));
 onUnmounted(() => resized.disconnect());
 watch([category, filter], () => listEl.value?.scrollTo(0, 0));
 
+/** The bar with what is picked covers the end of the list. */
+const foot = computed(() => (picking.value ? 64 : 0));
+
 function reveal(index: number) {
   const el = listEl.value;
   if (!el) return;
   const top = index * rowH.value;
   if (top < el.scrollTop) el.scrollTop = top;
-  else if (top + rowH.value + HEAD > el.scrollTop + el.clientHeight) el.scrollTop = top + rowH.value + HEAD - el.clientHeight;
+  else if (top + rowH.value + HEAD + foot.value > el.scrollTop + el.clientHeight) el.scrollTop = top + rowH.value + HEAD + foot.value - el.clientHeight;
 }
 
 /** A row the global search located: selected, scrolled to the middle and briefly marked. */
@@ -61,9 +69,7 @@ watch(
     const at = rows.value.findIndex((r) => r.app.id === spot.id);
     const el = listEl.value;
     if (at < 0 || !el) return;
-    selected.clear();
-    selected.add(spot.id);
-    anchor = spot.id;
+    select(spot.id, false);
     el.scrollTop = Math.max(0, at * rowH.value + HEAD - (el.clientHeight - rowH.value) / 2);
     el.focus({ preventScroll: true });
     spotted.value = spot.id;
@@ -95,33 +101,50 @@ function nameParts(name: string): [string, string, string] {
   return at < 0 ? [name, "", ""] : [name.slice(0, at), name.slice(at, at + q.length), name.slice(at + q.length)];
 }
 
-function select(id: string, e: { ctrlKey: boolean; shiftKey: boolean }) {
+/** Looks at one program, or, with `keep`, adds it to those picked or takes it out again. */
+function select(id: string, keep: boolean) {
+  if (!keep) selected.clear();
+  if (keep && selected.has(id)) selected.delete(id);
+  else selected.add(id);
+  pickedFirst.value = keep && selected.size > 0;
+  anchor = cursor.value = id;
+  besides = new Set(keep ? selected : []);
+}
+
+/** Everything from the start of the range to here, and what had been picked before. */
+function selectTo(id: string) {
   const ids = rows.value.map((r) => r.app.id);
-  if (e.shiftKey && anchor && ids.includes(anchor)) {
-    const [from, to] = [ids.indexOf(anchor), ids.indexOf(id)].sort((a, b) => a - b);
+  if (!anchor || !ids.includes(anchor)) return select(id, picking.value);
+  const [from, to] = [ids.indexOf(anchor), ids.indexOf(id)].sort((a, b) => a - b);
+  selected.clear();
+  for (const i of [...besides, ...ids.slice(from, to + 1)]) selected.add(i);
+  cursor.value = id;
+}
+
+function onRow(id: string, e: MouseEvent) {
+  if (e.shiftKey) selectTo(id);
+  else select(id, e.ctrlKey || picking.value);
+}
+
+function onPick(id: string, e: MouseEvent) {
+  if (e.shiftKey) selectTo(id);
+  // A program that was only being looked at does not count as picked, unless it is this one.
+  else if (picking.value) select(id, true);
+  else {
     selected.clear();
-    for (const i of ids.slice(from, to + 1)) selected.add(i);
-    return;
+    select(id, true);
   }
-  if (e.ctrlKey) {
-    if (selected.has(id)) selected.delete(id);
-    else selected.add(id);
-  } else {
-    selected.clear();
-    selected.add(id);
-  }
-  anchor = id;
 }
 
 function openContext(row: Row, e: MouseEvent) {
-  if (!selected.has(row.app.id)) select(row.app.id, { ctrlKey: false, shiftKey: false });
+  if (!selected.has(row.app.id)) select(row.app.id, picking.value);
   showMenu(e, actionItems.value);
 }
 
 function onListKey(e: KeyboardEvent) {
   const list = rows.value;
   if (!list.length) return;
-  const lastId = selection.value.at(-1)?.id ?? anchor;
+  const lastId = cursor.value ?? selection.value.at(-1)?.id;
   const at = list.findIndex((r) => r.app.id === lastId);
   const row = list[at];
   let to = at;
@@ -131,9 +154,24 @@ function onListKey(e: KeyboardEvent) {
   else if (e.key === "End") to = list.length - 1;
   else if (e.key === "ArrowRight" && row) return setOpen(row, true);
   else if (e.key === "ArrowLeft" && row) return setOpen(row, false);
-  else return;
+  else if (e.key === " " && row) {
+    e.preventDefault();
+    if (picking.value || !selected.has(row.app.id)) return select(row.app.id, true);
+    // Already looked at: the first one picked.
+    pickedFirst.value = true;
+    besides = new Set(selected);
+    return;
+  } else if (e.key.toLowerCase() === "a" && e.ctrlKey) {
+    e.preventDefault();
+    for (const r of list) selected.add(r.app.id);
+    pickedFirst.value = true;
+    return;
+  } else return;
   e.preventDefault();
-  select(list[to].app.id, { ctrlKey: false, shiftKey: e.shiftKey });
+  const id = list[to].app.id;
+  if (e.shiftKey) selectTo(id);
+  else if (picking.value) cursor.value = id;
+  else select(id, false);
   reveal(to);
 }
 
@@ -142,6 +180,7 @@ const categoryName = computed(() => {
   return category.value === "recent" ? t(key, "").replace(/\s*[(（].*$/, "") : t(key);
 });
 
+const totalSize = computed(() => selection.value.reduce((sum, a) => sum + (sizeOf(a) ?? 0), 0));
 const hasIcon = (a: App) => !brokenIcons.value.has(a.id);
 
 /** Which installer built the selected program; read on demand, since it means opening its uninstaller. */
@@ -164,7 +203,8 @@ watch(
 
 <template>
   <div class="body">
-    <section ref="listEl" class="list" tabindex="0" @keydown="onListKey" @scroll.passive="scrollTop = ($event.target as HTMLElement).scrollTop">
+    <div class="list-box">
+    <section ref="listEl" class="list" :class="{ picking }" tabindex="0" @keydown="onListKey" @scroll.passive="scrollTop = ($event.target as HTMLElement).scrollTop">
       <table role="grid" aria-multiselectable="true" :aria-rowcount="rows.length" :style="{ '--row-h': `${rowH}px`, minWidth: `${cols.minWidth}px` }">
         <TableHead :cols="cols" :sort="prefs.sort" @sort="sortBy" />
         <tbody>
@@ -173,9 +213,9 @@ watch(
             v-for="row in visible"
             :key="row.app.id"
             :aria-selected="selected.has(row.app.id)"
-            :class="{ recent: prefs.highlightRecent && category !== 'recent' && isRecent(row.app), spot: spotted === row.app.id }"
-            @click="select(row.app.id, $event)"
-            @dblclick="start('uninstall')"
+            :class="{ recent: prefs.highlightRecent && category !== 'recent' && isRecent(row.app), spot: spotted === row.app.id, picked: picking && selected.has(row.app.id), at: picking && cursor === row.app.id }"
+            @click="onRow(row.app.id, $event)"
+            @dblclick="picking || start('uninstall')"
             @contextmenu.prevent.stop="openContext(row, $event)"
           >
             <td v-for="c in cols.columns" :key="c.key" :class="`col-${c.key}`">
@@ -191,8 +231,10 @@ watch(
                 >
                   ›
                 </button>
-                <img v-if="hasIcon(row.app)" class="app-icon" :src="appIcon(row.app)" alt="" @error="brokenIcons.add(row.app.id)" />
-                <span v-else class="app-icon placeholder" aria-hidden="true"></span>
+                <PickIcon :on="picking && selected.has(row.app.id)" :hint="t('pick.hint')" @pick="onPick(row.app.id, $event)">
+                  <img v-if="hasIcon(row.app)" class="app-icon" :src="appIcon(row.app)" alt="" @error="brokenIcons.add(row.app.id)" />
+                  <span v-else class="app-icon placeholder" aria-hidden="true"></span>
+                </PickIcon>
                 <span class="text" :title="row.app.name">
                   {{ nameParts(row.app.name)[0] }}<mark>{{ nameParts(row.app.name)[1] }}</mark
                   >{{ nameParts(row.app.name)[2] }}
@@ -224,6 +266,11 @@ watch(
       </p>
       <p v-else-if="!rows.length" class="empty">{{ t("list.empty", categoryName) }}</p>
     </section>
+      <PickBar :show="picking" :text="[t('pick.programs', selection.length), formatSize(totalSize)].filter(Boolean).join(' · ')" @clear="clearPicks">
+        <button v-if="selection.every(canUninstall)" type="button" class="pick-go" @click="start('uninstall')">{{ t("pick.uninstall", selection.length) }}</button>
+        <button v-else type="button" class="pick-go" @click="start('force')">{{ t("act.forceBatch") }}</button>
+      </PickBar>
+    </div>
 
     <aside class="panel" :class="{ closed: !prefs.details }" :inert="!prefs.details" aria-live="polite">
      <div class="panel-inner">
@@ -278,7 +325,6 @@ watch(
           <h2>{{ t("panel.selected", selection.length) }}</h2>
         </div>
         <div class="panel-actions">
-          <button v-if="selection.every(canUninstall)" type="button" class="btn danger" @click="start('uninstall')">{{ t("panel.uninstall") }}</button>
           <button type="button" class="btn" @click="start('force')">{{ t("act.forceBatch") }}</button>
           <button v-if="selection.every((a) => a.reg_path !== '')" type="button" class="btn" @click="start('entry')">
             {{ t("act.removeEntryBatch") }}

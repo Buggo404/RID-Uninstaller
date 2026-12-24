@@ -21,6 +21,7 @@ use windows::Win32::Storage::FileSystem::{
 
 use crate::inventory::Source;
 use crate::paths;
+use crate::proxy::Route;
 use crate::updates::{self, Update};
 use crate::upgrade::{self, Done, Output};
 
@@ -285,7 +286,7 @@ fn entries_in(root: &Path, dir: &Path, of: &str, version: &str) -> Vec<Entry> {
 
 /// The command line that downloads the newer version of `update` into `%RID_SAVE_TO%` without installing it.
 /// WinGet and pip have a command for that; the other sources offer none that fits.
-fn save_line(update: &Update) -> Option<String> {
+fn save_line(update: &Update, route: &Route) -> Option<String> {
     let (_, package) = update.id.split_once(':')?;
     let version = &update.available;
     if !updates::is_package(package) || package.starts_with('-') || !updates::is_version(version) {
@@ -294,8 +295,9 @@ fn save_line(update: &Update) -> Option<String> {
     match update.source {
         // Only WinGet's own source: the Store wants a work account for this.
         Source::Winget => Some(format!(
-            "{} download --id {package} -e --version {version} --source winget --skip-dependencies --accept-package-agreements --accept-source-agreements --disable-interactivity -d \"%RID_SAVE_TO%\"",
-            updates::winget_command()
+            "{} download --id {package} -e --version {version} --source winget --skip-dependencies --accept-package-agreements --accept-source-agreements --disable-interactivity {} -d \"%RID_SAVE_TO%\"",
+            updates::winget_command(),
+            route.winget_arguments().join(" ")
         )),
         // Ready-made packages only: pip runs code from a source package just to look at it.
         Source::Pip => Some(format!(
@@ -317,10 +319,15 @@ fn folder_name(update: &Update) -> String {
     name.trim_end_matches('.').to_string()
 }
 
+/// Before a run of downloads: none is under way, so whatever is unfinished was interrupted.
+pub fn clear_interrupted() -> io::Result<()> {
+    with_record(drop_unfinished)
+}
+
 /// Fetches a copy of the newer version of `update` into RID's folder below `chosen`. Nothing is installed.
 /// Returns how it went and the folder the copy is in.
-pub fn save(update: &Update, chosen: &str, cancel: &AtomicBool, on_output: &mut dyn FnMut(Output)) -> Result<(Done, Option<PathBuf>), String> {
-    let line = save_line(update).ok_or("this source offers no separate download")?;
+pub fn save(update: &Update, chosen: &str, route: &Route, cancel: &AtomicBool, on_output: &mut dyn FnMut(Output)) -> Result<(Done, Option<PathBuf>), String> {
+    let line = save_line(update, route).ok_or("this source offers no separate download")?;
     let err = |e: io::Error| e.to_string();
     let root = prepare(chosen).map_err(err)?;
     let same = |e: &&Entry| e.root == root && e.of == update.id && e.version == update.available;
@@ -333,8 +340,6 @@ pub fn save(update: &Update, chosen: &str, cancel: &AtomicBool, on_output: &mut 
     if there.is_some() {
         return Ok((Done { ok: true, exit_code: 0, cancelled: false, reboot: false, advice: None }, there));
     }
-    // One download at a time, so whatever is unfinished now was interrupted.
-    with_record(drop_unfinished).map_err(err)?;
     let name = folder_name(update);
     let dir = (1..100)
         .map(|n| PathBuf::from(if n == 1 { name.clone() } else { format!("{name} ({n})") }))
@@ -342,7 +347,9 @@ pub fn save(update: &Update, chosen: &str, cancel: &AtomicBool, on_output: &mut 
         .ok_or("the download folder cannot be written to")?;
     let to = root.join(&dir);
     with_record(|r| r.unfinished.push((root.clone(), dir.clone()))).map_err(err)?;
-    let mut result = upgrade::run_for(update.source, &line, &[("RID_SAVE_TO", &to)], cancel, on_output);
+    let mut env = route.env();
+    env.push(("RID_SAVE_TO".into(), to.clone().into()));
+    let mut result = upgrade::run_for(update.source, &line, &env, false, cancel, on_output);
     let files = entries_in(&root, &dir, &update.id, &update.available);
     if let Ok(done) = &mut result {
         // Whatever the exit code says, without a file there is no copy.
@@ -469,8 +476,8 @@ mod tests {
 
     #[test]
     fn copies_are_offered_only_where_a_source_can_fetch_one() {
-        assert!(save_line(&update(Source::Winget, "WINGET:7zip.7zip", "26.06")).unwrap().contains("--version 26.06 --source winget"));
-        assert!(save_line(&update(Source::Pip, "PIP:idna", "3.22")).unwrap().contains("idna==3.22 --no-deps --only-binary :all:"));
+        assert!(save_line(&update(Source::Winget, "WINGET:7zip.7zip", "26.06"), &Route::default()).unwrap().contains("--version 26.06 --source winget"));
+        assert!(save_line(&update(Source::Pip, "PIP:idna", "3.22"), &Route::default()).unwrap().contains("idna==3.22 --no-deps --only-binary :all:"));
         for (source, id, version) in [
             (Source::Npm, "NPM:x", "1"),
             (Source::Vcpkg, "VCPKG:fmt:x64-windows", "1"),
@@ -478,7 +485,7 @@ mod tests {
             (Source::Pip, "PIP:-r", "1"),
             (Source::Winget, "WINGET:A.B", "1.2\u{2026}"),
         ] {
-            assert!(save_line(&update(source, id, version)).is_none(), "{id}");
+            assert!(save_line(&update(source, id, version), &Route::default()).is_none(), "{id}");
         }
         assert_eq!(folder_name(&update(Source::Pip, "PIP:../..", "1")), "pip-.._..-1");
     }

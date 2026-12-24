@@ -33,7 +33,7 @@ use crate::paths::Scope;
 use crate::pipe::{self, Reader, Writer};
 use crate::safety::{Roots, norm, within};
 use crate::scan::{self, Target};
-use crate::{procs, rules, shell, startup, trace, traced, uninstall, updates, upgrade};
+use crate::{procs, proxy, rules, shell, startup, trace, traced, uninstall, updates, upgrade};
 
 /// The command-line switch that starts a helper.
 pub const SWITCH: &str = "--rid-worker";
@@ -69,7 +69,10 @@ pub enum Job {
     ContextMenu { enabled: bool, trace_label: String, uninstall_label: String },
     /// Ends processes that run from the folders of `app_ids`; a pid from anywhere else is refused.
     Kill { app_ids: Vec<String>, pids: Vec<u32> },
-    Upgrade { update: updates::Update },
+    /// `via`: the proxy to go through.
+    Upgrade { update: updates::Update, via: Option<proxy::Via> },
+    /// Lets WinGet be told a proxy on its command line, or no longer.
+    WingetProxy { allowed: bool },
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -240,11 +243,12 @@ impl Executor {
                     .collect();
                 to_value(failed)
             }
-            Job::Upgrade { update } => {
+            Job::WingetProxy { allowed } => to_value(proxy::allow_winget(allowed)?),
+            Job::Upgrade { update, via } => {
                 if !upgrade_needs_admin(&update) {
                     return Err("this package is not updated with administrator rights".into());
                 }
-                to_value(upgrade::run(&update, cancel, &mut |output| emit(serde_json::to_value(output).unwrap_or(Value::Null)))?)
+                to_value(upgrade::run(&update, &proxy::Route::through(via.as_ref())?, cancel, &mut |output| emit(serde_json::to_value(output).unwrap_or(Value::Null)))?)
             }
         }
     }

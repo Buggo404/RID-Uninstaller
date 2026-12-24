@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -13,7 +13,8 @@ use rid_core::safety::Roots;
 use rid_core::scan::{self, Leftover, Target};
 use rid_core::paths::Scope;
 use rid_core::worker::{self, Job};
-use rid_core::{ai, downloads, elevation, facts, icons, installer, orphans, owner, paths, rules, secrets, selfupdate, shell, startup, traced, uninstall, updates, upgrade};
+use rid_core::proxy::Route;
+use rid_core::{ai, downloads, elevation, facts, icons, installer, orphans, owner, paths, proxy, rules, secrets, selfupdate, shell, startup, traced, uninstall, updates, upgrade};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{Emitter, Manager};
@@ -703,6 +704,7 @@ struct UpdatesReport {
     /// (program id, the update that belongs to it): what the program list shows.
     badges: Vec<(String, updates::Update)>,
     looks: Vec<(String, String)>,
+    winget_direct: bool,
 }
 
 /// (update id, id of the program whose icon stands for it)
@@ -716,7 +718,8 @@ fn looks(programs: &updates::Programs, found: &[updates::Update]) -> Vec<(String
 fn updates_list(app: tauri::AppHandle, state: State) -> CmdResult<UpdatesReport> {
     let apps = state.apps.lock().map_err(err)?.clone();
     let programs = updates::Programs::new(&apps);
-    let found = updates::list_with(|report, list| {
+    let route = update_route()?;
+    let found = updates::list_with(&route, |report, list| {
         // The window shows these at once, so they can be chosen while other sources are still being asked.
         if let Ok(mut offered) = state.offered.lock() {
             offered.retain(|u| u.source != report.source);
@@ -729,7 +732,9 @@ fn updates_list(app: tauri::AppHandle, state: State) -> CmdResult<UpdatesReport>
     let badges = updates::badges(&apps, &found.updates);
     let looks = looks(&updates::Programs::new(&apps), &found.updates);
     *state.offered.lock().map_err(err)? = found.updates.clone();
-    Ok(UpdatesReport { updates: found.updates, sources: found.sources, badges, looks })
+    // Entered by hand, but WinGet may not be told: it went the way it always goes.
+    let winget_direct = !route.covers_winget() && found.answered(inventory::Source::Winget);
+    Ok(UpdatesReport { updates: found.updates, sources: found.sources, badges, looks, winget_direct })
 }
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq)]
@@ -785,45 +790,134 @@ enum UpgradeEvent {
     End(UpgradeResult),
 }
 
-/// Installs the updates named by `ids`, one after another, as the last check offered them. A `retry`
-/// first asks their package managers again, so that what has been updated meanwhile is left alone.
+/// The proxy for updates as saved in Preferences.
+fn update_route() -> CmdResult<Route> {
+    let settings = proxy_settings();
+    let password = if settings.username.is_empty() { String::new() } else { secrets::get(secrets::PROXY_PASSWORD).map_err(err)?.unwrap_or_default() };
+    Route::open(&settings, &password)
+}
+
+fn proxy_settings() -> proxy::Settings {
+    read_prefs().get("proxy").cloned().and_then(|p| serde_json::from_value(p).ok()).unwrap_or_default()
+}
+
+/// How many packages are worked on at once.
+fn update_lanes() -> usize {
+    let prefs = read_prefs();
+    let on = prefs.get("parallelUpdates").and_then(Value::as_bool).unwrap_or(false);
+    let count = prefs.get("parallelCount").and_then(Value::as_u64).unwrap_or(3);
+    if on { count.clamp(2, 6) as usize } else { 1 }
+}
+
+/// Which updates may not run beside each other. WinGet waits for Windows Installer by itself; the others share
+/// a folder or a lock per tool, and administrator work goes through one helper.
+fn alone_with(update: &updates::Update) -> Option<&'static str> {
+    use inventory::Source;
+    if worker::upgrade_needs_admin(update) {
+        return Some("administrator");
+    }
+    Some(match update.source {
+        Source::Winget => return None,
+        Source::Scoop => "scoop",
+        Source::Npm => "npm",
+        Source::Pip => "pip",
+        Source::Cargo => "cargo",
+        Source::Dotnet => "dotnet",
+        Source::Vcpkg => "vcpkg",
+        _ => "other",
+    })
+}
+
+/// Works through `ids` on `lanes` threads, in order. Of those with the same key only one runs at a time;
+/// the others are passed over until it is done.
+fn in_lanes(ids: Vec<String>, lanes: usize, key: impl Fn(&str) -> Option<&'static str> + Sync, work: impl Fn(&str) + Sync) {
+    let queue = Mutex::new((ids, HashSet::<&'static str>::new()));
+    let freed = std::sync::Condvar::new();
+    std::thread::scope(|scope| {
+        for _ in 0..lanes.max(1) {
+            scope.spawn(|| {
+                let mut now = queue.lock().unwrap_or_else(|e| e.into_inner());
+                while !now.0.is_empty() {
+                    let next = now.0.iter().position(|id| key(id).is_none_or(|k| !now.1.contains(k)));
+                    let Some(at) = next else {
+                        now = freed.wait(now).unwrap_or_else(|e| e.into_inner());
+                        continue;
+                    };
+                    let id = now.0.remove(at);
+                    let taken = key(&id);
+                    now.1.extend(taken);
+                    drop(now);
+                    work(&id);
+                    now = queue.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(k) = taken {
+                        now.1.remove(k);
+                    }
+                    freed.notify_all();
+                }
+            });
+        }
+    });
+}
+
+/// WinGet starts an installer while another one is at work only for some kinds, and says so: it is asked
+/// again until its turn has come.
+fn upgrade_in_turn(update: &updates::Update, route: &Route, cancel: &AtomicBool, output: &mut dyn FnMut(upgrade::Output)) -> CmdResult<upgrade::Done> {
+    let begun = std::time::Instant::now();
+    loop {
+        let done = upgrade::run(update, route, cancel, output)?;
+        if done.advice != Some(upgrade::Advice::InstallerBusy) || cancel.load(Ordering::Relaxed) || begun.elapsed().as_secs() > 15 * 60 {
+            return Ok(done);
+        }
+        output(upgrade::Output { phase: Some(upgrade::Phase::Queued), ..Default::default() });
+        for _ in 0..80 {
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(upgrade::Done { cancelled: true, advice: None, ..done });
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        output(upgrade::Output { phase: Some(upgrade::Phase::Preparing), ..Default::default() });
+    }
+}
+
+/// Installs the updates named by `ids` as the last check offered them, one after another or a few at a time.
+/// A `retry` first asks their package managers again, so that what has been updated meanwhile is left alone.
 #[tauri::command(async)]
 fn upgrade_run(app: tauri::AppHandle, state: State, ids: Vec<String>, retry: bool) -> CmdResult {
     let _working = state.begin(Activity::Upgrade)?;
+    let route = update_route()?;
     let tell = |event: UpgradeEvent| {
         let _ = app.emit("upgrade-event", event);
     };
     let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
-    let known: Vec<updates::Update> = state.offered.lock().map_err(err)?.iter().filter(|u| wanted.contains(u.id.as_str())).cloned().collect();
+    let known: HashMap<String, updates::Update> =
+        state.offered.lock().map_err(err)?.iter().filter(|u| wanted.contains(u.id.as_str())).map(|u| (u.id.clone(), u.clone())).collect();
     let mut again = None;
     let mut offered = known.clone();
     if retry {
-        let mut sources: Vec<inventory::Source> = known.iter().map(|u| u.source).collect();
-        sources.dedup();
-        let found = updates::check(Some(&sources), |_, _| {});
+        let sources: Vec<inventory::Source> = known.values().map(|u| u.source).collect();
+        let found = updates::check(Some(&sources), &route, |_, _| {});
         let mut all = state.offered.lock().map_err(err)?;
         all.retain(|u| !found.answered(u.source));
         all.extend(found.updates.iter().cloned());
-        offered = found.updates.clone();
+        offered = found.updates.iter().map(|u| (u.id.clone(), u.clone())).collect();
         again = Some(found);
     }
-    let mut declined = false;
-    for id in ids {
-        let mut result = UpgradeResult::new(&id);
-        let before = known.iter().find(|u| u.id == id);
+    let declined = AtomicBool::new(false);
+    let work = |id: &str| {
+        let mut result = UpgradeResult::new(id);
         if state.cancel.load(Ordering::Relaxed) || state.stop_after.load(Ordering::Relaxed) {
             result.state = UpgradeState::NotRun;
-        } else if let Some(update) = offered.iter().find(|u| u.id == id) {
+        } else if let Some(update) = offered.get(id) {
             let needs_admin = worker::upgrade_needs_admin(update) && !elevation::is_elevated();
-            if needs_admin && declined {
+            if needs_admin && declined.load(Ordering::Relaxed) {
                 // Asked once and refused; asking again for every package would not be an answer.
                 result.state = UpgradeState::NotRun;
                 result.message = worker::DECLINED.into();
             } else {
-                tell(UpgradeEvent::Start { id: id.clone() });
-                let mut output = |output: upgrade::Output| tell(UpgradeEvent::Output { id: id.clone(), output });
+                tell(UpgradeEvent::Start { id: id.into() });
+                let mut output = |output: upgrade::Output| tell(UpgradeEvent::Output { id: id.into(), output });
                 let outcome = if needs_admin {
-                    state.elevated.run::<upgrade::Done>(Job::Upgrade { update: update.clone() }, &mut |event| {
+                    state.elevated.run::<upgrade::Done>(Job::Upgrade { update: update.clone(), via: route.via() }, &mut |event| {
                         // Cancelled while the UAC prompt was up: there was no job yet that could be told.
                         if state.cancel.load(Ordering::Relaxed) {
                             state.elevated.cancel();
@@ -833,44 +927,48 @@ fn upgrade_run(app: tauri::AppHandle, state: State, ids: Vec<String>, retry: boo
                         }
                     })
                 } else {
-                    upgrade::run(update, &state.cancel, &mut output)
+                    upgrade_in_turn(update, &route, &state.cancel, &mut output)
                 };
                 match outcome {
                     Ok(done) => result.set(&done),
                     Err(e) => {
-                        declined |= e == worker::DECLINED;
+                        declined.fetch_or(e == worker::DECLINED, Ordering::Relaxed);
                         result.message = e;
                     }
                 }
             }
-        } else if before.zip(again.as_ref()).is_some_and(|(u, found)| found.answered(u.source)) {
+        } else if known.get(id).zip(again.as_ref()).is_some_and(|(u, found)| found.answered(u.source)) {
             result.state = UpgradeState::Current;
         } else {
             result.message = "this update could not be found again".into();
         }
         tell(UpgradeEvent::End(result));
-    }
+    };
+    in_lanes(ids, update_lanes(), |id| offered.get(id).and_then(alone_with), work);
     // The installed versions have changed: read them again for the next list.
     inventory::warm_up();
     Ok(())
 }
 
-/// Saves a copy of the newer versions named by `ids`, one after another, without installing them. Told and
-/// stopped like `upgrade_run`, but a run of its own: a copy that fails says nothing about an update.
+/// Saves a copy of the newer versions named by `ids` without installing them. Told and stopped like
+/// `upgrade_run`, but a run of its own: a copy that fails says nothing about an update.
 #[tauri::command(async)]
 fn package_save(app: tauri::AppHandle, state: State, ids: Vec<String>, folder: String) -> CmdResult {
     let _working = state.begin(Activity::Upgrade)?;
+    let route = update_route()?;
     let tell = |event: UpgradeEvent| {
         let _ = app.emit("upgrade-event", event);
     };
-    let offered = state.offered.lock().map_err(err)?.clone();
-    for id in ids {
-        let mut result = UpgradeResult::new(&id);
+    let offered: HashMap<String, updates::Update> = state.offered.lock().map_err(err)?.iter().map(|u| (u.id.clone(), u.clone())).collect();
+    downloads::clear_interrupted().map_err(err)?;
+    // Each copy goes into a folder of its own, so any of them may run side by side.
+    in_lanes(ids, update_lanes(), |_| None, |id| {
+        let mut result = UpgradeResult::new(id);
         if state.cancel.load(Ordering::Relaxed) || state.stop_after.load(Ordering::Relaxed) {
             result.state = UpgradeState::NotRun;
-        } else if let Some(update) = offered.iter().find(|u| u.id == id) {
-            tell(UpgradeEvent::Start { id: id.clone() });
-            match downloads::save(update, &folder, &state.cancel, &mut |output| tell(UpgradeEvent::Output { id: id.clone(), output })) {
+        } else if let Some(update) = offered.get(id) {
+            tell(UpgradeEvent::Start { id: id.into() });
+            match downloads::save(update, &folder, &route, &state.cancel, &mut |output| tell(UpgradeEvent::Output { id: id.into(), output })) {
                 Ok((done, at)) => {
                     result.set(&done);
                     result.folder = at.map(|p| p.to_string_lossy().into_owned());
@@ -881,8 +979,47 @@ fn package_save(app: tauri::AppHandle, state: State, ids: Vec<String>, folder: S
             result.message = "this update could not be found again".into();
         }
         tell(UpgradeEvent::End(result));
-    }
+    });
     Ok(())
+}
+
+/// What Preferences shows about the proxy.
+#[derive(Serialize)]
+struct ProxyState {
+    /// The one found in Windows.
+    system: Option<String>,
+    password_saved: bool,
+    winget: proxy::WingetProxy,
+}
+
+#[tauri::command(async)]
+fn proxy_state() -> ProxyState {
+    let password_saved = matches!(secrets::get(secrets::PROXY_PASSWORD), Ok(Some(p)) if !p.is_empty());
+    ProxyState { system: proxy::system().map(|found| found.server.address()), password_saved, winget: proxy::winget_state() }
+}
+
+/// An empty password removes the stored one.
+#[tauri::command(async)]
+fn proxy_password(password: String) -> CmdResult {
+    if password.is_empty() { secrets::delete(secrets::PROXY_PASSWORD) } else { secrets::set(secrets::PROXY_PASSWORD, &password) }.map_err(err)
+}
+
+/// Tries the proxy as entered. Without a password the stored one is used, for the proxy and the name it was
+/// stored for only.
+#[tauri::command(async)]
+fn proxy_trial(settings: proxy::Settings, password: String) -> CmdResult<proxy::Trial> {
+    let saved = proxy_settings();
+    let same = saved.host == settings.host && saved.port == settings.port && saved.username == settings.username;
+    let password = if password.is_empty() && same { secrets::get(secrets::PROXY_PASSWORD).map_err(err)?.unwrap_or_default() } else { password };
+    proxy::trial(&settings, &password)
+}
+
+/// Lets WinGet be told a proxy, which an administrator has to agree to. Returns what WinGet says afterwards.
+#[tauri::command(async)]
+fn winget_proxy(state: State, allowed: bool) -> CmdResult<proxy::WingetProxy> {
+    let _working = state.begin(Activity::Remove)?;
+    state.elevated.run::<Value>(Job::WingetProxy { allowed }, &mut |_| {})?;
+    Ok(proxy::winget_state())
 }
 
 /// Whether downloads can be kept below this folder.
@@ -1363,6 +1500,10 @@ fn main() {
             quit_anyway,
             upgrade_stop,
             vcpkg_plan,
+            proxy_state,
+            proxy_password,
+            proxy_trial,
+            winget_proxy,
             quiet_support,
             installer_of,
             installer_hint,
@@ -1398,4 +1539,32 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("failed to start Rid Uninstaller");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lanes_work_side_by_side_but_never_on_the_same_tool() {
+        let ids: Vec<String> = ["pip:a", "pip:b", "pip:c", "winget:a", "winget:b", "winget:c"].map(String::from).into();
+        let key = |id: &str| id.starts_with("pip").then_some("pip");
+        let (pips, all, most, done) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), Mutex::new(Vec::new()));
+        in_lanes(ids.clone(), 3, key, |id| {
+            let pip = key(id).is_some();
+            assert!(!pip || pips.fetch_add(1, Ordering::SeqCst) == 0, "two of the same tool");
+            most.fetch_max(all.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            all.fetch_sub(1, Ordering::SeqCst);
+            if pip {
+                pips.fetch_sub(1, Ordering::SeqCst);
+            }
+            done.lock().unwrap().push(id.to_string());
+        });
+        assert_eq!((done.lock().unwrap().len(), most.load(Ordering::SeqCst)), (6, 3));
+
+        let order = Mutex::new(Vec::new());
+        in_lanes(ids.clone(), 1, key, |id| order.lock().unwrap().push(id.to_string()));
+        assert_eq!(*order.lock().unwrap(), ids, "one lane keeps the order");
+    }
 }

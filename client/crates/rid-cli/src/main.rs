@@ -466,7 +466,7 @@ fn update_all() -> Result<(), Failure> {
         print!("{:<40.40} ", update.name);
         let _ = io::stdout().flush();
         let mut last = String::new();
-        let outcome = rid_core::upgrade::run(update, &cancel, &mut |output| {
+        let outcome = rid_core::upgrade::run(update, &rid_core::proxy::Route::default(), &cancel, &mut |output| {
             if let Some(line) = output.lines.last() {
                 last = line.clone();
             }
