@@ -3,6 +3,8 @@
  * Pure: no Vue, no backend, so it is tested on its own.
  */
 
+import type { SourceName } from "./api";
+
 export type TaskState = "waiting" | "running" | "done" | "current" | "failed" | "cancelled" | "not_run";
 
 export type Advice =
@@ -41,6 +43,7 @@ export type UpgradeEvent =
 
 export interface Task {
   id: string;
+  source: SourceName;
   name: string;
   from: string;
   to: string;
@@ -60,13 +63,17 @@ export interface Task {
   /** Bytes per second over the last few seconds, once there is enough to tell. */
   speed: number | null;
   samples: { at: number; done: number }[];
+  startedAt: number | null;
+  /** Kept from before the update: afterwards the program can be another entry in the list. */
+  icon: string;
 }
 
 const LOG_LINES = 500;
 const SPEED_WINDOW = 3000;
 
-export const newTask = (u: { id: string; name: string; installed: string; available: string }): Task => ({
+export const newTask = (u: { id: string; source: SourceName; name: string; installed: string; available: string }, icon = ""): Task => ({
   id: u.id,
+  source: u.source,
   name: u.name,
   from: u.installed,
   to: u.available,
@@ -82,13 +89,15 @@ export const newTask = (u: { id: string; name: string; installed: string; availa
   progress: null,
   speed: null,
   samples: [],
+  startedAt: null,
+  icon,
 });
 
 export const retryable = (t: Task) => t.state === "failed" || t.state === "cancelled" || t.state === "not_run";
 export const finished = (t: Task) => t.state !== "waiting" && t.state !== "running";
 
 /** Back to the start for another try. */
-export const reset = (t: Task) => Object.assign(t, newTask({ id: t.id, name: t.name, installed: t.from, available: t.to }));
+export const reset = (t: Task) => Object.assign(t, newTask({ id: t.id, source: t.source, name: t.name, installed: t.from, available: t.to }, t.icon));
 
 /** A download's progress and what is needed to tell its speed. */
 export type Meter = Pick<Task, "progress" | "speed" | "samples">;
@@ -113,6 +122,7 @@ export function applyEvent(tasks: Task[], event: UpgradeEvent, now: number) {
   if (!task) return;
   if (event.kind === "start") {
     task.state = "running";
+    task.startedAt = now;
   } else if (event.kind === "output") {
     task.log.push(...event.lines);
     const extra = task.log.length - LOG_LINES;

@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -698,28 +699,37 @@ fn installer_hint(path: String) -> installer::Description {
 #[derive(Serialize)]
 struct UpdatesReport {
     updates: Vec<updates::Update>,
-    warnings: Vec<String>,
+    sources: Vec<updates::SourceReport>,
     /// (program id, the update that belongs to it): what the program list shows.
     badges: Vec<(String, updates::Update)>,
+    looks: Vec<(String, String)>,
+}
+
+/// (update id, id of the program whose icon stands for it)
+fn looks(programs: &updates::Programs, found: &[updates::Update]) -> Vec<(String, String)> {
+    found.iter().filter_map(|u| Some((u.id.clone(), programs.like(u)?.id.clone()))).collect()
 }
 
 /// Checks every package manager. Each source is reported as it answers, so the window can
 /// fill in while pip is still thinking.
 #[tauri::command(async)]
 fn updates_list(app: tauri::AppHandle, state: State) -> CmdResult<UpdatesReport> {
-    let found = updates::list_with(|source, result| {
-        let list = result.as_ref().map(Vec::as_slice).unwrap_or_default();
+    let apps = state.apps.lock().map_err(err)?.clone();
+    let programs = updates::Programs::new(&apps);
+    let found = updates::list_with(|report, list| {
         // The window shows these at once, so they can be chosen while other sources are still being asked.
         if let Ok(mut offered) = state.offered.lock() {
-            offered.retain(|u| !list.iter().any(|new| new.id == u.id));
+            offered.retain(|u| u.source != report.source);
             offered.extend_from_slice(list);
         }
-        let _ = app.emit("updates-source", (source.to_string(), list.to_vec(), result.as_ref().err().cloned()));
+        let _ = app.emit("updates-source", (report, list, looks(&programs, list)));
     });
-    let mut apps = state.apps.lock().map_err(err)?.clone();
-    let badges = updates::attach(&mut apps, &found.updates);
+    // The program list may have been read, or read again, in the meantime.
+    let apps = state.apps.lock().map_err(err)?.clone();
+    let badges = updates::badges(&apps, &found.updates);
+    let looks = looks(&updates::Programs::new(&apps), &found.updates);
     *state.offered.lock().map_err(err)? = found.updates.clone();
-    Ok(UpdatesReport { updates: found.updates, warnings: found.warnings, badges })
+    Ok(UpdatesReport { updates: found.updates, sources: found.sources, badges, looks })
 }
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq)]
@@ -783,18 +793,19 @@ fn upgrade_run(app: tauri::AppHandle, state: State, ids: Vec<String>, retry: boo
     let tell = |event: UpgradeEvent| {
         let _ = app.emit("upgrade-event", event);
     };
-    let known: Vec<updates::Update> = state.offered.lock().map_err(err)?.iter().filter(|u| ids.contains(&u.id)).cloned().collect();
-    let mut unanswered = Vec::new();
+    let wanted: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let known: Vec<updates::Update> = state.offered.lock().map_err(err)?.iter().filter(|u| wanted.contains(u.id.as_str())).cloned().collect();
+    let mut again = None;
     let mut offered = known.clone();
     if retry {
         let mut sources: Vec<inventory::Source> = known.iter().map(|u| u.source).collect();
         sources.dedup();
-        let again = updates::check(Some(&sources), |_, _| {});
+        let found = updates::check(Some(&sources), |_, _| {});
         let mut all = state.offered.lock().map_err(err)?;
-        all.retain(|u| !sources.contains(&u.source) || again.unanswered.contains(&u.source));
-        all.extend(again.updates.iter().cloned());
-        offered = again.updates;
-        unanswered = again.unanswered;
+        all.retain(|u| !found.answered(u.source));
+        all.extend(found.updates.iter().cloned());
+        offered = found.updates.clone();
+        again = Some(found);
     }
     let mut declined = false;
     for id in ids {
@@ -832,7 +843,7 @@ fn upgrade_run(app: tauri::AppHandle, state: State, ids: Vec<String>, retry: boo
                     }
                 }
             }
-        } else if before.is_some_and(|u| !unanswered.contains(&u.source)) {
+        } else if before.zip(again.as_ref()).is_some_and(|(u, found)| found.answered(u.source)) {
             result.state = UpgradeState::Current;
         } else {
             result.message = "this update could not be found again".into();

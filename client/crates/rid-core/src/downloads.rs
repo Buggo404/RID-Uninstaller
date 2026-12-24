@@ -294,7 +294,8 @@ fn save_line(update: &Update) -> Option<String> {
     match update.source {
         // Only WinGet's own source: the Store wants a work account for this.
         Source::Winget => Some(format!(
-            "winget download --id {package} -e --version {version} --source winget --skip-dependencies --accept-package-agreements --accept-source-agreements --disable-interactivity -d \"%RID_SAVE_TO%\""
+            "{} download --id {package} -e --version {version} --source winget --skip-dependencies --accept-package-agreements --accept-source-agreements --disable-interactivity -d \"%RID_SAVE_TO%\"",
+            updates::winget_command()
         )),
         // Ready-made packages only: pip runs code from a source package just to look at it.
         Source::Pip => Some(format!(

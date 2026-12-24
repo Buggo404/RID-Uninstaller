@@ -41,6 +41,7 @@ import {
   tracedView,
   tracing,
   upgradeJob,
+  silentSources,
   upgrades,
   view,
 } from "./store";
@@ -618,8 +619,8 @@ onUnmounted(() => removeEventListener("keydown", onKey));
           <span v-if="inv.warnings.length" :title="inv.warnings.join('\n')">{{ t("status.warnings", inv.warnings.length) }}</span>
         </template>
         <template v-else-if="view === 'updates'">
-          <span>{{ upgrades.loading ? t("upd.checking") : t("upd.total", upgrades.items.length) }}</span>
-          <span v-if="upgrades.warnings.length" :title="upgrades.warnings.join('\n')">{{ t("status.warnings", upgrades.warnings.length) }}</span>
+          <span>{{ upgrades.loading ? t("upd.checking") : upgrades.items.length || !silentSources.length ? t("upd.total", upgrades.items.length) : t("upd.notSure") }}</span>
+          <span v-if="silentSources.length">{{ t("status.warnings", silentSources.length) }}</span>
         </template>
         <template v-else-if="view === 'leftovers'">
           <span>{{ leftovers.scanning ? t("or.scanning") : t("or.total", leftovers.items.length, formatSize(orphanTotalKb) || "0 KB") }}</span>

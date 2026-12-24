@@ -74,11 +74,24 @@ export interface Cleaned {
   kept: [path: string, why: "in_use" | "changed" | "failed"][];
 }
 
+export type SourceName = keyof typeof SOURCES;
+
+/** How one source took the question for updates. */
+export interface SourceReport {
+  source: SourceName;
+  /** `missing`: not on this computer, or not for this account. */
+  state: "answered" | "missing" | "failed";
+  updates: number;
+  reason: string;
+}
+
 export interface UpdatesReport {
   updates: UpdateItem[];
-  warnings: string[];
+  sources: SourceReport[];
   /** (program id, the update that belongs to it): which rows carry a badge. */
   badges: [string, UpdateItem][];
+  /** (update id, the program whose icon stands for it) */
+  looks: [string, string][];
 }
 
 /** A newer version of RID itself. */

@@ -1,5 +1,6 @@
 //! Newer versions of what is installed, from the package managers and toolchains.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
@@ -11,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use crate::inventory::{App, Source};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const TIMEOUT: Duration = Duration::from_secs(40);
+/// A new account's first WinGet call fetches its whole index, and pip asks about every package it has. The
+/// list fills in source by source, so a slow one keeps nobody waiting.
+const TIMEOUT: Duration = Duration::from_secs(120);
 const USER_AGENT: &str = "RID-Uninstaller (https://github.com/Buggo404/RID-Uninstaller)";
 
 /// One package that has a newer version.
@@ -29,15 +32,50 @@ pub struct Update {
     pub per_user: bool,
 }
 
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceState {
+    Answered,
+    /// Not on this computer, or not for this account.
+    Missing,
+    Failed,
+}
+
+/// How one source took the question. "No updates" is only worth something from a source that answered.
+#[derive(Serialize, Clone, Debug)]
+pub struct SourceReport {
+    pub source: Source,
+    pub state: SourceState,
+    pub updates: usize,
+    /// Why it failed: `timed-out`, or the source's own words.
+    pub reason: String,
+}
+
 #[derive(Serialize, Default)]
 pub struct Updates {
     pub updates: Vec<Update>,
     /// Sources that could not answer, by name; the rest of the list is still usable.
     pub warnings: Vec<String>,
-    /// The same sources, for code: nothing is known about their packages.
-    #[serde(skip)]
-    pub unanswered: Vec<Source>,
+    pub sources: Vec<SourceReport>,
 }
+
+impl Updates {
+    /// Whether this source said what it has. Without that nothing is known about its packages.
+    pub fn answered(&self, source: Source) -> bool {
+        self.sources.iter().any(|s| s.source == source && s.state == SourceState::Answered)
+    }
+}
+
+/// Why a source has no list to give.
+#[derive(Debug, PartialEq)]
+enum Silent {
+    Missing,
+    Failed(String),
+}
+
+type Answer = Result<Vec<Update>, Silent>;
+
+pub const TIMED_OUT: &str = "timed-out";
 
 /// Package names reach the command line, so only characters packages actually use are allowed.
 pub(crate) fn is_package(name: &str) -> bool {
@@ -83,16 +121,43 @@ fn dedup(items: Vec<Update>) -> Vec<Update> {
         .collect()
 }
 
-/// Runs a program, returning its standard output whatever its exit code: the package tools
-/// exit non-zero when they have something to report. `None` when it cannot run or hangs.
-fn capture(program: &str, args: &[&str]) -> Option<String> {
+/// What a tool said, and how it ended.
+struct Ran {
+    text: String,
+    errors: String,
+    code: u32,
+}
+
+impl Ran {
+    /// What was found, unless that is nothing and the tool failed: then nothing is known. Most tools exit
+    /// with an error when there *are* updates, so the code only counts when there is no list; `fine` are
+    /// the codes that mean "none".
+    fn answer(&self, found: Vec<Update>, fine: &[u32]) -> Answer {
+        if !found.is_empty() || self.code == 0 || fine.contains(&self.code) { Ok(found) } else { Err(self.failure()) }
+    }
+
+    fn failure(&self) -> Silent {
+        // Errors end with what matters; WinGet, which writes them to its output, begins with it.
+        let says = |line: &&str| line.chars().any(char::is_alphanumeric);
+        let line = self.errors.lines().map(str::trim).rfind(says).or_else(|| self.text.lines().map(str::trim).find(says));
+        // Codes such as 0x8A150045 are looked up in hexadecimal.
+        let code = if self.code > 0xFFFF { format!("0x{:08X}", self.code) } else { self.code.to_string() };
+        Silent::Failed(match line {
+            Some(line) => format!("{} ({code})", line.chars().take(300).collect::<String>()),
+            None => format!("exit code {code}"),
+        })
+    }
+}
+
+/// Runs a program and returns what it wrote, whatever its exit code.
+fn capture(program: &str, args: &[&str]) -> Result<Ran, Silent> {
     let mut command = Command::new(program);
     command.args(args);
     capture_from(command)
 }
 
 /// The same, for the `.cmd` shims of Scoop and npm, which only run through a command processor.
-fn capture_shell(line: &str) -> Option<String> {
+fn capture_shell(line: &str) -> Result<Ran, Silent> {
     let mut command = Command::new(crate::ops::system32("cmd.exe"));
     // `raw_arg` keeps the quotes as written: `cmd /c "` + line + `"` is the one form that both
     // a plain command and a quoted path survive.
@@ -100,42 +165,51 @@ fn capture_shell(line: &str) -> Option<String> {
     capture_from(command)
 }
 
-fn capture_from(mut command: Command) -> Option<String> {
+fn capture_from(mut command: Command) -> Result<Ran, Silent> {
     if let Some(dir) = working_dir() {
         command.current_dir(dir);
     }
+    let failed = |e: std::io::Error| Silent::Failed(e.to_string());
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
-    // Read on another thread: a full pipe would otherwise block a talkative tool forever.
-    let reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = stdout.read_to_end(&mut bytes);
-        bytes
-    });
+        .map_err(failed)?;
+    // Read on other threads: a full pipe would otherwise block a talkative tool forever.
+    fn reader(mut pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<String> {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = pipe.read_to_end(&mut bytes);
+            // winget, scoop and npm write UTF-8; anything else is only ever shown, never parsed.
+            String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+        })
+    }
+    let (stdout, stderr) = (child.stdout.take().map(reader), child.stderr.take().map(reader));
     let deadline = Instant::now() + TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-            _ => {
+    let status = loop {
+        match child.try_wait().map_err(failed)? {
+            Some(status) => break status,
+            None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            None => {
+                // Behind a `.cmd` shim it is not the shell that hangs but what it started.
+                crate::procs::kill_descendants(child.id());
                 let _ = child.kill();
                 let _ = child.wait();
-                return None;
+                return Err(Silent::Failed(TIMED_OUT.into()));
             }
         }
-    }
-    let bytes = reader.join().ok()?;
-    // winget, scoop and npm write UTF-8; anything else is only ever shown, never parsed.
-    Some(
-        String::from_utf8(bytes.clone())
-            .unwrap_or_else(|_| String::from_utf8_lossy(&bytes).into_owned()),
-    )
+    };
+    let text = |pipe: Option<std::thread::JoinHandle<String>>| pipe.and_then(|p| p.join().ok()).unwrap_or_default();
+    Ok(Ran { text: text(stdout), errors: text(stderr), code: status.code().unwrap_or(-1) as u32 })
+}
+
+/// Whether a command of this name can be started, the way the command processor looks for it.
+fn on_path(name: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|dir| ["exe", "cmd", "bat"].iter().any(|ext| std::fs::symlink_metadata(dir.join(format!("{name}.{ext}"))).is_ok()))
+    })
 }
 
 /// The first JSON value in `text`, ignoring notices the tools print around it. Those can hold brackets
@@ -146,7 +220,8 @@ fn first_json(text: &str) -> Option<serde_json::Value> {
     })
 }
 
-fn http_json(url: &str) -> Option<serde_json::Value> {
+/// `None` when there is no such package.
+fn http_json(url: &str) -> Result<Option<serde_json::Value>, String> {
     let mut response = ureq::get(url)
         .header("User-Agent", USER_AGENT)
         .config()
@@ -154,17 +229,14 @@ fn http_json(url: &str) -> Option<serde_json::Value> {
         .http_status_as_error(false)
         .build()
         .call()
-        .ok()?;
-    if response.status().as_u16() != 200 {
-        return None;
+        .map_err(|e| e.to_string())?;
+    match response.status().as_u16() {
+        200 => {}
+        404 => return Ok(None),
+        other => return Err(format!("HTTP {other}")),
     }
-    let body = response
-        .body_mut()
-        .with_config()
-        .limit(2 * 1024 * 1024)
-        .read_to_string()
-        .ok()?;
-    serde_json::from_str(&body).ok()
+    let body = response.body_mut().with_config().limit(8 * 1024 * 1024).read_to_string().map_err(|e| e.to_string())?;
+    serde_json::from_str(&body).map(Some).map_err(|e| e.to_string())
 }
 
 fn cargo_exe() -> Option<PathBuf> {
@@ -199,12 +271,10 @@ fn to_path(path: Option<PathBuf>) -> Option<String> {
     path.map(|p| p.to_string_lossy().into_owned())
 }
 
-fn scoop() -> Result<Vec<Update>, String> {
-    let Some(shim) = to_path(scoop_shim()) else {
-        return Ok(Vec::new()); // not installed, so nothing to say
-    };
-    let text = capture_shell(&format!("\"{shim}\" status")).ok_or("scoop status did not answer")?;
-    Ok(parse_scoop(&text))
+fn scoop() -> Answer {
+    let shim = to_path(scoop_shim()).ok_or(Silent::Missing)?;
+    let ran = capture_shell(&format!("\"{shim}\" status"))?;
+    ran.answer(parse_scoop(&ran.text), &[])
 }
 
 fn parse_scoop(text: &str) -> Vec<Update> {
@@ -233,13 +303,11 @@ fn parse_scoop(text: &str) -> Vec<Update> {
     out
 }
 
-fn chocolatey() -> Result<Vec<Update>, String> {
-    let Some(exe) = to_path(choco_exe()) else {
-        return Ok(Vec::new());
-    };
-    let text =
-        capture(&exe, &["outdated", "-r", "--no-color"]).ok_or("choco outdated did not answer")?;
-    Ok(parse_choco(&text))
+fn chocolatey() -> Answer {
+    let exe = to_path(choco_exe()).ok_or(Silent::Missing)?;
+    let ran = capture(&exe, &["outdated", "-r", "--no-color"])?;
+    // 2: "there are outdated packages", also said when all of those are pinned.
+    ran.answer(parse_choco(&ran.text), &[2])
 }
 
 fn parse_choco(text: &str) -> Vec<Update> {
@@ -265,9 +333,17 @@ fn parse_choco(text: &str) -> Vec<Update> {
     out
 }
 
-fn npm() -> Result<Vec<Update>, String> {
-    let text = capture_shell("npm outdated -g --json").ok_or("npm did not answer")?;
-    Ok(parse_npm(&text))
+fn npm() -> Answer {
+    if !on_path("npm") {
+        return Err(Silent::Missing);
+    }
+    let ran = capture_shell("npm outdated -g --json")?;
+    // A failure is JSON too, and has no packages in it.
+    if let Some(error) = first_json(&ran.text).as_ref().and_then(|v| v.get("error")).filter(|e| e.get("latest").is_none()) {
+        let said = error["summary"].as_str().or_else(|| error["code"].as_str()).unwrap_or("npm failed");
+        return Err(Silent::Failed(said.trim().chars().take(300).collect()));
+    }
+    ran.answer(parse_npm(&ran.text), &[])
 }
 
 fn parse_npm(text: &str) -> Vec<Update> {
@@ -290,9 +366,12 @@ fn parse_npm(text: &str) -> Vec<Update> {
         .collect()
 }
 
-fn pip() -> Result<Vec<Update>, String> {
-    let text = capture_shell("pip list --outdated --format=json -v --disable-pip-version-check").ok_or("pip did not answer")?;
-    Ok(parse_pip(&text))
+fn pip() -> Answer {
+    if !on_path("pip") {
+        return Err(Silent::Missing);
+    }
+    let ran = capture_shell("pip list --outdated --format=json -v --disable-pip-version-check")?;
+    ran.answer(parse_pip(&ran.text), &[])
 }
 
 fn parse_pip(text: &str) -> Vec<Update> {
@@ -313,80 +392,102 @@ fn parse_pip(text: &str) -> Vec<Update> {
         .collect()
 }
 
+/// "Unknown" as WinGet's translations print it for a version.
+const UNKNOWN: [&str; 9] = ["Unknown", "未知", "Unbekannt", "Desconocido", "Desconhecido", "Inconnu", "Sconosciuto", "不明", "Неизвестно"];
+
 /// Whether a token is a version, which is what separates a row's data from its name.
 fn looks_like_version(token: &str) -> bool {
-    token.starts_with(|c: char| c.is_ascii_digit())
-        || matches!(token, "未知" | "Unknown" | "—" | "-")
+    token.contains(|c: char| c.is_ascii_digit()) || UNKNOWN.contains(&token) || matches!(token, "—" | "-")
 }
 
-fn winget_alias() -> Option<PathBuf> {
-    let alias = env_dir("LOCALAPPDATA")?
-        .join("Microsoft")
-        .join("WindowsApps")
-        .join("winget.exe");
-    alias.is_file().then_some(alias)
-}
-
-fn winget() -> Result<Vec<Update>, String> {
-    if winget_alias().is_none() {
-        return Ok(Vec::new()); // not installed, so nothing to say
+/// Its command is an alias that can be switched off in Windows, and its folder is not always on the search
+/// path; the package itself is found all the same.
+pub(crate) fn winget_exe() -> Option<PathBuf> {
+    let alias = env_dir("LOCALAPPDATA").map(|d| d.join("Microsoft").join("WindowsApps").join("winget.exe"));
+    // Not `is_file`: an alias is a link that cannot be opened like a file.
+    if let Some(alias) = alias.filter(|a| std::fs::symlink_metadata(a).is_ok()) {
+        return Some(alias);
     }
+    let packages = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages")
+        .ok()?;
+    packages.enum_keys().flatten().filter(|name| name.starts_with("Microsoft.DesktopAppInstaller_")).find_map(|name| {
+        let root: String = packages.open_subkey(name).ok()?.get_value("PackageRootFolder").ok()?;
+        Some(PathBuf::from(root).join("winget.exe")).filter(|exe| exe.is_file())
+    })
+}
+
+fn winget() -> Answer {
+    /// No installed package matches, or none has an update that fits.
+    const NONE: [u32; 2] = [0x8A15_0014, 0x8A15_002B];
+    let exe = to_path(winget_exe()).ok_or(Silent::Missing)?;
     // Looking for updates agrees to nothing on the user's behalf. A source whose terms were never accepted
     // (the Store, on a new machine) is left out; winget's own source has none.
-    let list = "winget upgrade --include-unknown --disable-interactivity";
-    let text = capture_shell(list).ok_or("winget did not answer")?;
-    let mut found = parse_winget(&text);
+    let list = ["upgrade", "--include-unknown", "--disable-interactivity"];
+    let ask = |args: &[&str]| -> Result<(Ran, Vec<Update>, usize), Silent> {
+        let ran = capture(&exe, args)?;
+        let (found, unread) = parse_winget(&ran.text);
+        Ok((ran, found, unread))
+    };
+    let (mut ran, mut found, mut unread) = ask(&list)?;
     if found.is_empty() {
-        found = capture_shell(&format!("{list} --source winget")).map(|t| parse_winget(&t)).unwrap_or_default();
+        (ran, found, unread) = ask(&[&list[..], &["--source", "winget"]].concat())?;
     }
-    Ok(found)
+    if found.is_empty() && unread > 0 {
+        return Err(Silent::Failed(format!("{unread} rows of its list could not be read")));
+    }
+    ran.answer(found, &NONE)
 }
 
 /// Rows are read from their right end: `… name id version available [source]`. Names contain
 /// spaces and can overflow into the next column, so neither splitting on spaces nor slicing
-/// at the heading's columns gives the same answer for every row.
-fn parse_winget(text: &str) -> Vec<Update> {
-    let mut out = Vec::new();
+/// at the heading's columns gives the same answer for every row. Also returns how many rows
+/// made no sense: none of those may pass for "no updates".
+fn parse_winget(text: &str) -> (Vec<Update>, usize) {
+    let (mut out, mut unread, mut rows) = (Vec::new(), 0, false);
     for line in text.lines() {
-        let tokens: Vec<&str> = line.split_whitespace().collect();
-        let Some(last) = tokens.last() else { continue };
-        let source = usize::from(matches!(*last, "winget" | "msstore"));
-        if tokens.len() < 4 + source {
+        if line.trim().len() > 20 && line.trim().chars().all(|c| c == '-') {
+            rows = true; // the table starts after the line under its heading; rows that name their source need no such proof
             continue;
         }
-        let at = tokens.len() - 3 - source;
-        let (id, installed, available) = (tokens[at], tokens[at + 1], tokens[at + 2]);
-        if !is_package(id) || id.len() < 3 || at == 0 || id.eq_ignore_ascii_case("id") {
+        let mut tokens: Vec<&str> = line.split_whitespace().collect();
+        let named = tokens.last().is_some_and(|t| matches!(*t, "winget" | "msstore"));
+        if named {
+            tokens.pop();
+        }
+        if !(rows || named) || tokens.len() < 4 {
             continue;
         }
-        if !looks_like_version(installed)
-            || !looks_like_version(available)
-            || installed == available
-        {
+        let available = tokens.pop().unwrap_or_default();
+        let mut installed = tokens.pop().unwrap_or_default().to_string();
+        // `< 3.14.7`: older than that is all WinGet can tell.
+        if tokens.last().is_some_and(|t| matches!(*t, "<" | ">")) {
+            installed = format!("{} {installed}", tokens.pop().unwrap_or_default());
+        }
+        let id = tokens.pop().unwrap_or_default();
+        let sound = is_package(id) && id.len() >= 3 && !tokens.is_empty() && looks_like_version(&installed) && looks_like_version(available);
+        if !sound {
+            // Outside the table it is a sentence that happens to end in a source's name.
+            unread += usize::from(rows && named);
             continue;
         }
         // An unknown installed version is still updatable; an unknown target is not.
-        if matches!(available, "未知" | "Unknown") {
+        if installed == available || UNKNOWN.contains(&available) {
             continue;
         }
-        out.push(update(
-            Source::Winget,
-            id,
-            &tokens[..at].join(" "),
-            installed,
-            available,
-        ));
+        out.push(update(Source::Winget, id, &tokens.join(" "), &installed, available));
     }
-    dedup(out)
+    (dedup(out), unread)
 }
 
-fn cargo() -> Result<Vec<Update>, String> {
-    let Some(exe) = to_path(cargo_exe()) else {
-        return Ok(Vec::new());
-    };
-    let text =
-        capture(&exe, &["install", "--list"]).ok_or("cargo install --list did not answer")?;
-    Ok(check_crates(&parse_cargo(&text)))
+fn cargo() -> Answer {
+    let exe = to_path(cargo_exe()).ok_or(Silent::Missing)?;
+    let ran = capture(&exe, &["install", "--list"])?;
+    ran.answer(Vec::new(), &[])?;
+    compare_online(Source::Cargo, &parse_cargo(&ran.text), "crates.io", |name| {
+        let value = http_json(&format!("https://crates.io/api/v1/crates/{name}"))?;
+        Ok(value.and_then(|v| v["crate"]["max_stable_version"].as_str().map(str::to_string)))
+    })
 }
 
 /// `agent-browser v0.1.0:` followed by the lines of the binaries it installed.
@@ -401,51 +502,43 @@ fn parse_cargo(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// crates.io is asked about four crates at a time; a crate it does not know is skipped.
-fn check_crates(crates: &[(String, String)]) -> Vec<Update> {
-    let mut out = Vec::new();
+/// Asks a registry for the newest version of each package, a few at a time. A package it does not know is
+/// skipped; when it answers for none of them, nothing is known.
+fn compare_online(source: Source, packages: &[(String, String)], registry: &str, latest: impl Fn(&str) -> Result<Option<String>, String> + Sync) -> Answer {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (next, failures) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    let found = std::sync::Mutex::new(Vec::new());
+    let reason = std::sync::Mutex::new(String::new());
     std::thread::scope(|scope| {
-        for chunk in crates.chunks(4) {
-            let found = scope.spawn(move || {
-                chunk
-                    .iter()
-                    .filter_map(|(name, installed)| {
-                        let value = http_json(&format!("https://crates.io/api/v1/crates/{name}"))?;
-                        let available = value["crate"]["max_stable_version"].as_str()?;
-                        (available != installed)
-                            .then(|| update(Source::Cargo, name, name, installed, available))
-                    })
-                    .collect::<Vec<_>>()
+        for _ in 0..packages.len().min(6) {
+            scope.spawn(|| {
+                while let Some((name, installed)) = packages.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    match latest(name) {
+                        Ok(Some(available)) if available != *installed => {
+                            found.lock().unwrap_or_else(|e| e.into_inner()).push(update(source, name, name, installed, &available));
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            failures.fetch_add(1, Ordering::Relaxed);
+                            *reason.lock().unwrap_or_else(|e| e.into_inner()) = e;
+                        }
+                    }
+                }
             });
-            out.extend(found.join().unwrap_or_default());
         }
     });
-    out
+    let failures = failures.into_inner();
+    if failures > 0 && failures == packages.len() {
+        return Err(Silent::Failed(format!("{registry}: {}", reason.into_inner().unwrap_or_default())));
+    }
+    Ok(found.into_inner().unwrap_or_default())
 }
 
-fn dotnet() -> Result<Vec<Update>, String> {
-    let Some(exe) = to_path(dotnet_exe()) else {
-        return Ok(Vec::new());
-    };
-    let text = capture(&exe, &["tool", "list", "-g"]).ok_or("dotnet tool list did not answer")?;
-    let tools = parse_dotnet(&text);
-    let mut out = Vec::new();
-    std::thread::scope(|scope| {
-        for chunk in tools.chunks(4) {
-            let found = scope.spawn(move || {
-                chunk
-                    .iter()
-                    .filter_map(|(id, installed)| {
-                        let available = nuget_latest(id)?;
-                        (available != *installed)
-                            .then(|| update(Source::Dotnet, id, id, installed, &available))
-                    })
-                    .collect::<Vec<_>>()
-            });
-            out.extend(found.join().unwrap_or_default());
-        }
-    });
-    Ok(out)
+fn dotnet() -> Answer {
+    let exe = to_path(dotnet_exe()).ok_or(Silent::Missing)?;
+    let ran = capture(&exe, &["tool", "list", "-g"])?;
+    ran.answer(Vec::new(), &[])?;
+    compare_online(Source::Dotnet, &parse_dotnet(&ran.text), "nuget.org", nuget_latest)
 }
 
 /// Rows of `dotnet tool list -g`, which start after the dashed line under its heading.
@@ -465,26 +558,15 @@ fn parse_dotnet(text: &str) -> Vec<(String, String)> {
 }
 
 /// The newest stable version on nuget.org.
-fn nuget_latest(id: &str) -> Option<String> {
-    let value = http_json(&format!(
-        "https://api.nuget.org/v3-flatcontainer/{}/index.json",
-        id.to_lowercase()
-    ))?;
-    value["versions"]
-        .as_array()?
-        .iter()
-        .rev()
-        .filter_map(|v| v.as_str())
-        .find(|v| !v.contains('-'))
-        .map(str::to_string)
+fn nuget_latest(id: &str) -> Result<Option<String>, String> {
+    let value = http_json(&format!("https://api.nuget.org/v3-flatcontainer/{}/index.json", id.to_lowercase()))?;
+    Ok(value.and_then(|v| v["versions"].as_array()?.iter().rev().filter_map(|v| v.as_str()).find(|v| !v.contains('-')).map(str::to_string)))
 }
 
-fn vcpkg() -> Result<Vec<Update>, String> {
-    let Some(exe) = to_path(vcpkg_exe()) else {
-        return Ok(Vec::new());
-    };
-    let text = capture(&exe, &["update"]).ok_or("vcpkg update did not answer")?;
-    Ok(parse_vcpkg(&text))
+fn vcpkg() -> Answer {
+    let exe = to_path(vcpkg_exe()).ok_or(Silent::Missing)?;
+    let ran = capture(&exe, &["update"])?;
+    ran.answer(parse_vcpkg(&ran.text), &[])
 }
 
 /// `fmt:x64-windows 9.1.0 -> 10.2.1` under the "differ from their port versions" heading.
@@ -509,16 +591,16 @@ fn parse_vcpkg(text: &str) -> Vec<Update> {
     out
 }
 
-type Check = fn() -> Result<Vec<Update>, String>;
+type Check = fn() -> Answer;
 
 /// Every source, checked side by side. `on_source` hears about each one as it answers,
 /// so the window can show WinGet's list while pip is still thinking.
-pub fn list_with(on_source: impl FnMut(&str, &Result<Vec<Update>, String>)) -> Updates {
+pub fn list_with(on_source: impl FnMut(&SourceReport, &[Update])) -> Updates {
     check(None, on_source)
 }
 
 /// The same for `only` some sources, to look again before trying a failed update once more.
-pub fn check(only: Option<&[Source]>, mut on_source: impl FnMut(&str, &Result<Vec<Update>, String>)) -> Updates {
+pub fn check(only: Option<&[Source]>, on_source: impl FnMut(&SourceReport, &[Update])) -> Updates {
     let sources: [(Source, &str, Check); 8] = [
         (Source::Winget, "winget", winget),
         (Source::Scoop, "scoop", scoop),
@@ -529,32 +611,43 @@ pub fn check(only: Option<&[Source]>, mut on_source: impl FnMut(&str, &Result<Ve
         (Source::Dotnet, "dotnet", dotnet),
         (Source::Vcpkg, "vcpkg", vcpkg),
     ];
+    let chosen: Vec<_> = sources.into_iter().filter(|(source, ..)| only.is_none_or(|o| o.contains(source))).collect();
+    collect(&chosen, on_source)
+}
+
+fn collect(sources: &[(Source, &str, Check)], mut on_source: impl FnMut(&SourceReport, &[Update])) -> Updates {
     let (sender, receiver) = std::sync::mpsc::channel();
     let mut results = Updates::default();
     std::thread::scope(|scope| {
-        for (source, name, check) in sources.into_iter().filter(|(source, ..)| only.is_none_or(|o| o.contains(source))) {
+        for &(source, name, check) in sources {
             let sender = sender.clone();
             scope.spawn(move || {
                 let _ = sender.send((source, name, check()));
             });
         }
         drop(sender);
-        for (source, name, result) in receiver {
-            let result = result.map(dedup);
-            match &result {
-                Ok(found) => results.updates.extend(found.iter().cloned()),
-                Err(reason) => {
-                    results.warnings.push(format!("{name}: {reason}"));
-                    results.unanswered.push(source);
+        for (source, name, answer) in receiver {
+            let (state, found, reason) = match answer {
+                Ok(found) => (SourceState::Answered, dedup(found), String::new()),
+                Err(Silent::Missing) => (SourceState::Missing, Vec::new(), String::new()),
+                Err(Silent::Failed(reason)) => (SourceState::Failed, Vec::new(), reason),
+            };
+            match state {
+                SourceState::Failed => results.warnings.push(format!("{name}: {reason}")),
+                // Windows comes with it, and without it nothing in the installed-programs list is checked.
+                SourceState::Missing if source == Source::Winget => {
+                    results.warnings.push("winget: not available to this account; programs from the installed-programs list were not checked".into());
                 }
+                _ => {}
             }
-            on_source(name, &result);
+            let report = SourceReport { source, state, updates: found.len(), reason };
+            on_source(&report, &found);
+            results.sources.push(report);
+            results.updates.extend(found);
         }
     });
     results.updates = dedup(results.updates);
-    results
-        .updates
-        .sort_by_cached_key(|u| (u.name.to_lowercase(), u.id.clone()));
+    results.updates.sort_by_cached_key(|u| (u.name.to_lowercase(), u.id.clone()));
     results
 }
 
@@ -562,37 +655,74 @@ pub fn list() -> Updates {
     list_with(|_, _| {})
 }
 
-/// Marks the programs that have a newer version, for the badge in the program list, and returns
-/// which update belongs to which program. Matching is for display only: an update is always
+/// Finds the program an update is for, in a list of any length. For display only: an update is always
 /// installed by its own package manager, from the data the package manager gave.
-pub fn attach(apps: &mut [App], updates: &[Update]) -> Vec<(String, Update)> {
-    let mut marked = Vec::new();
-    for update in updates {
-        if let Some(app) = apps.iter_mut().find(|a| a.id == update.id) {
-            app.update = Some(update.available.clone());
-            marked.push((app.id.clone(), update.clone()));
-            continue;
+pub struct Programs<'a> {
+    apps: &'a [App],
+    by_id: HashMap<&'a str, usize>,
+    by_name: HashMap<String, Vec<usize>>,
+    by_key: HashMap<String, Vec<usize>>,
+}
+
+impl<'a> Programs<'a> {
+    pub fn new(apps: &'a [App]) -> Programs<'a> {
+        let mut out = Programs { apps, by_id: HashMap::new(), by_name: HashMap::new(), by_key: HashMap::new() };
+        for (at, app) in apps.iter().enumerate() {
+            out.by_id.insert(&app.id, at);
+            out.by_name.entry(app.name.trim().to_lowercase()).or_default().push(at);
+            for key in crate::names::name_keys(&app.name) {
+                let same = out.by_key.entry(key).or_default();
+                if same.last() != Some(&at) {
+                    same.push(at);
+                }
+            }
         }
-        // Package managers do not share the registry's naming, so a name that is unique in the
-        // list is taken as the same program; anything ambiguous is left unmarked.
-        let keys = crate::names::name_keys(&update.name);
-        if keys.is_empty() {
-            continue;
-        }
-        let mut hits: Vec<&mut App> = apps
-            .iter_mut()
-            .filter(|a| {
-                crate::names::name_keys(&a.name)
-                    .iter()
-                    .any(|k| keys.contains(k))
-            })
-            .collect();
-        if hits.len() == 1 {
-            hits[0].update = Some(update.available.clone());
-            marked.push((hits[0].id.clone(), update.clone()));
-        }
+        out
     }
-    marked
+
+    /// Those that carry the update's name, best first, and whether the first one is it beyond doubt.
+    fn matches(&self, update: &Update) -> (Vec<usize>, bool) {
+        if let Some(&at) = self.by_id.get(update.id.as_str()) {
+            return (vec![at], true);
+        }
+        // What developers' tools install is no program of the same name.
+        if !matches!(update.source, Source::Winget | Source::Scoop | Source::Chocolatey) {
+            return (Vec::new(), false);
+        }
+        // WinGet gives the name from the installed-programs list, so it is there word for word.
+        if let Some(same) = self.by_name.get(&update.name.trim().to_lowercase()) {
+            let version: Vec<usize> = same.iter().copied().filter(|&at| self.apps[at].version == update.installed).collect();
+            return match (same.len(), version.len()) {
+                (1, _) => (same.clone(), true),
+                (_, 1) => (version, true),
+                _ => (same.clone(), false),
+            };
+        }
+        // Other package managers do not share the registry's naming, so a name that is unique in the
+        // list is taken as the same program; anything ambiguous is left unmarked.
+        let mut hits: Vec<usize> = crate::names::name_keys(&update.name).iter().filter_map(|k| self.by_key.get(k)).flatten().copied().collect();
+        hits.sort_unstable();
+        hits.dedup();
+        let sure = hits.len() == 1;
+        (hits, sure)
+    }
+
+    /// The program that gets the badge.
+    pub fn of(&self, update: &Update) -> Option<&'a App> {
+        let (found, sure) = self.matches(update);
+        found.first().filter(|_| sure).map(|&at| &self.apps[at])
+    }
+
+    /// The program whose icon stands for the update; one of the same name will do.
+    pub fn like(&self, update: &Update) -> Option<&'a App> {
+        self.matches(update).0.first().map(|&at| &self.apps[at])
+    }
+}
+
+/// Which update belongs to which program, for the badges in the program list.
+pub fn badges(apps: &[App], updates: &[Update]) -> Vec<(String, Update)> {
+    let programs = Programs::new(apps);
+    updates.iter().filter_map(|u| Some((programs.of(u)?.id.clone(), u.clone()))).collect()
 }
 
 /// Versions reach the command line too. winget cuts long ones off with an ellipsis, which is no version.
@@ -604,6 +734,11 @@ pub(crate) fn is_version(version: &str) -> bool {
 fn is_vcpkg_spec(spec: &str) -> bool {
     let plain = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c));
     spec.split_once(':').is_some_and(|(name, triplet)| plain(name) && plain(triplet))
+}
+
+/// WinGet for a command line, by its full path: the short name depends on the search path.
+pub(crate) fn winget_command() -> String {
+    winget_exe().map_or("winget".into(), |exe| format!("\"{}\"", exe.display()))
 }
 
 /// The command line that installs the newer version of this one package. Where the package manager can
@@ -622,7 +757,8 @@ pub(crate) fn upgrade_line(update: &Update) -> Option<String> {
         Source::Winget => {
             let unknown = if update.installed.starts_with(|c: char| c.is_ascii_digit()) { "" } else { " --include-unknown" };
             format!(
-                "winget upgrade --id {package} -e --silent{unknown} --accept-package-agreements --accept-source-agreements --disable-interactivity"
+                "{} upgrade --id {package} -e --silent{unknown} --accept-package-agreements --accept-source-agreements --disable-interactivity",
+                winget_command()
             )
         }
         Source::Scoop => format!("\"{}\" update {package}{}", to_path(scoop_shim())?, if scoop_is_global(package) { " --global" } else { "" }),
@@ -665,7 +801,7 @@ pub fn vcpkg_plan(updates: &[Update]) -> Result<Vec<String>, String> {
     let exe = to_path(vcpkg_exe()).ok_or("vcpkg was not found")?;
     let mut args = vec!["upgrade"];
     args.extend(&specs);
-    let plan = parse_vcpkg_plan(&capture(&exe, &args).ok_or("vcpkg upgrade did not answer")?);
+    let plan = parse_vcpkg_plan(&capture(&exe, &args).map_err(|_| "vcpkg upgrade did not answer")?.text);
     if plan.is_empty() { Err("vcpkg gave no plan for this upgrade".into()) } else { Ok(plan) }
 }
 
@@ -722,7 +858,7 @@ zedg  1.0.0             1.1.8                               \n";
 7-Zip 26.02 (x64)                                            7zip.7zip                             26.02          26.06           winget\n\
 已固定                                                        Pinned.App                            1.0            未知            winget\n\
 51 升级可用。\n";
-        let found = parse_winget(chinese);
+        let found = parse_winget(chinese).0;
         assert_eq!(found.len(), 2, "{found:?}");
         assert_eq!(
             (found[0].id.as_str(), found[0].name.as_str()),
@@ -741,7 +877,7 @@ zedg  1.0.0             1.1.8                               \n";
         let english = "Name                     Id               Version   Available\n\
 ------------------------------------------------------------\n\
 Git                      Git.Git          2.40.0    2.44.0\n";
-        let found = parse_winget(english);
+        let found = parse_winget(english).0;
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(
             (found[0].id.as_str(), found[0].name.as_str()),
@@ -756,7 +892,7 @@ Git                      Git.Git          2.40.0    2.44.0\n";
         let text = "名称                                     ID                                 版本            可用            源\n\
 Microsoft Visual C++ 2012 Redistributable (x64) - 11.0.60610 Microsoft.VCRedist.2012.x64           11.0.60610.1   11.0.61030.0    winget\n\
 Visual Studio Community 2022                                 Microsoft.VisualStudio.2022.Community 17.14.33       17.14.45        winget\n";
-        let found = parse_winget(text);
+        let found = parse_winget(text).0;
         assert_eq!(found.len(), 2, "{found:?}");
         assert_eq!(found[0].id, "WINGET:Microsoft.VCRedist.2012.x64");
         assert_eq!(
@@ -778,7 +914,7 @@ Visual Studio Community 2022                                 Microsoft.VisualStu
         let text = "名称      ID                    版本    可用     源\n\
 CC Switch farion1231.CC-Switch  4.0.27  4.0.35   winget\n\
 CC Switch farion1231.CC-Switch  4.0.27  4.0.35   winget\n";
-        let found = parse_winget(text);
+        let found = parse_winget(text).0;
         assert_eq!(found.len(), 1, "{found:?}");
     }
 
@@ -915,7 +1051,7 @@ Additional packages (*) will be modified to complete this operation.\nIf you are
             ..App::default()
         };
         // The last two share a name, so neither can be told from the other.
-        let mut apps = vec![
+        let apps = vec![
             item("SCOOP:xmake", "xmake"),
             item("HKLM:64:7zip", "7-Zip 26.02 (x64)"),
             item("HKLM:64:copy1", "Copy"),
@@ -947,21 +1083,85 @@ Additional packages (*) will be modified to complete this operation.\nIf you are
                 per_user: false,
             },
         ];
-        attach(&mut apps, &updates);
-        assert_eq!(
-            apps[0].update.as_deref(),
-            Some("3.0.8"),
-            "the package manager's own entry is matched by id"
+        let marked = badges(&apps, &updates);
+        let marked: Vec<_> = marked.iter().map(|(app, u)| (app.as_str(), u.id.as_str())).collect();
+        // By the package manager's own entry, by a name unique in the list, and not at all by an ambiguous one.
+        assert_eq!(marked, [("SCOOP:xmake", "SCOOP:xmake"), ("HKLM:64:7zip", "WINGET:7zip.7zip")]);
+        assert_eq!(Programs::new(&apps).like(&updates[2]).unwrap().id, "HKLM:64:copy1", "any of them has the right icon");
+    }
+
+    #[test]
+    fn programs_that_differ_by_version_only_are_told_apart() {
+        let python = |version: &str| App { id: version.into(), name: format!("Python {version} (64-bit)"), version: version.into(), ..App::default() };
+        let twin = |id: &str, version: &str| App { id: id.into(), name: "Twin".into(), version: version.into(), ..App::default() };
+        let apps = [python("3.13.0"), python("3.14.5"), twin("old", "1.0"), twin("new", "2.0")];
+        let of = |u: &Update| badges(&apps, std::slice::from_ref(u)).pop().map(|(id, _)| id);
+        assert_eq!(of(&update(Source::Winget, "Python.Python.3.14", "Python 3.14.5 (64-bit)", "3.14.5", "3.14.11")).as_deref(), Some("3.14.5"));
+        assert_eq!(of(&update(Source::Winget, "Twin.Twin", "Twin", "2.0", "3.0")).as_deref(), Some("new"));
+        assert_eq!(of(&update(Source::Pip, "twin", "Twin", "2.0", "3.0")), None, "a Python package is not the program of that name");
+    }
+
+    #[test]
+    fn thousands_of_updates_are_matched_at_once() {
+        let apps: Vec<App> = (0..5000).map(|i| App { id: format!("A{i}"), name: format!("Program {i}x (x64)"), ..App::default() }).collect();
+        let updates: Vec<Update> = (0..5000).map(|i| update(Source::Winget, &format!("P.{i}"), &format!("Program {i}x"), "1", "2")).collect();
+        let started = Instant::now();
+        assert_eq!(badges(&apps, &updates).len(), 5000);
+        assert!(started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn winget_rows_with_a_bound_or_a_letter_for_a_version_count() {
+        let text = "Name              Id                Version     Available   Source\n\
+-----------------------------------------------------------------\n\
+Python Launcher   Python.Launcher   < 3.14.7    3.15.3      winget\n\
+Some Tool         Some.Tool         v1.2        v1.3        winget\n\
+Anderes           An.Deres          Unbekannt   2.0         winget\n\
+Cut Off           Cut.Of…           1.0         2.0         winget\n\
+4 upgrades available.\n\
+1 package(s) have pins that prevent upgrade. Use the 'winget pin' command to view and edit pins. Using the --include-pinned argument may show more results.\n";
+        let (found, unread) = parse_winget(text);
+        assert_eq!(found.iter().map(|u| (u.id.as_str(), u.installed.as_str())).collect::<Vec<_>>(), [("WINGET:Python.Launcher", "< 3.14.7"), ("WINGET:Some.Tool", "v1.2"), ("WINGET:An.Deres", "Unbekannt")]);
+        assert_eq!(unread, 1, "a row that was not understood is not passed over in silence");
+        assert_eq!(parse_winget("Did not find any source that matches the given name: winget\n").1, 0);
+    }
+
+    /// Issue #13: a source that failed used to look like one without updates.
+    #[test]
+    fn a_source_that_failed_is_not_up_to_date() {
+        let ran = |text: &str, errors: &str, code: u32| Ran { text: text.into(), errors: errors.into(), code };
+        assert_eq!(ran("", "", 0).answer(Vec::new(), &[]), Ok(Vec::new()));
+        assert_eq!(ran("No packages found", "", 0x8A15_0014).answer(Vec::new(), &[0x8A15_0014]), Ok(Vec::new()));
+        assert_eq!(ran("\n  - \nFailed to open the source.\nThe configured sources are:\n  msstore\n", "", 0x8A15_0045).answer(Vec::new(), &[]), Err(Silent::Failed("Failed to open the source. (0x8A150045)".into())));
+        assert_eq!(ran("x", "broken", 1).answer(Vec::new(), &[]), Err(Silent::Failed("broken (1)".into())));
+        // npm exits with 1 because there is something to update.
+        assert_eq!(ran("", "", 1).answer(vec![update(Source::Npm, "a", "a", "1", "2")], &[]).unwrap().len(), 1);
+
+        let found = collect(
+            &[
+                (Source::Winget, "winget", || Err(Silent::Missing)),
+                (Source::Scoop, "scoop", || Err(Silent::Missing)),
+                (Source::Pip, "pip", || Err(Silent::Failed(TIMED_OUT.into()))),
+                (Source::Npm, "npm", || Ok(Vec::new())),
+            ],
+            |_, _| {},
         );
-        assert_eq!(
-            apps[1].update.as_deref(),
-            Some("26.06"),
-            "a name that is unique in the list is taken as the program"
-        );
-        assert_eq!(
-            (apps[2].update.as_deref(), apps[3].update.as_deref()),
-            (None, None),
-            "an ambiguous name marks nothing"
-        );
+        assert!(found.answered(Source::Npm) && !found.answered(Source::Winget) && !found.answered(Source::Pip));
+        // WinGet belongs to Windows; Scoop is only missing where nobody wanted it.
+        assert_eq!(found.warnings.len(), 2, "{:?}", found.warnings);
+    }
+
+    #[test]
+    fn a_registry_out_of_reach_is_a_failure_and_an_unknown_package_is_not() {
+        let packages: Vec<(String, String)> = (0..40).map(|i| (format!("p{i}"), "1".to_string())).collect();
+        let started = Instant::now();
+        let found = compare_online(Source::Cargo, &packages, "crates.io", |name| {
+            std::thread::sleep(Duration::from_millis(20));
+            Ok((name != "p3").then(|| "2".to_string()))
+        });
+        assert_eq!(found.unwrap().len(), 39);
+        assert!(started.elapsed() < Duration::from_millis(600), "asked side by side: {:?}", started.elapsed());
+        assert_eq!(compare_online(Source::Cargo, &packages, "crates.io", |_| Err("no network".into())), Err(Silent::Failed("crates.io: no network".into())));
+        assert_eq!(compare_online(Source::Cargo, &[], "crates.io", |_| Err("no network".into())), Ok(Vec::new()));
     }
 }
