@@ -33,7 +33,7 @@ use crate::paths::Scope;
 use crate::pipe::{self, Reader, Writer};
 use crate::safety::{Roots, norm, within};
 use crate::scan::{self, Target};
-use crate::{procs, proxy, rules, shell, startup, trace, traced, uninstall, updates, upgrade};
+use crate::{classes, procs, proxy, rules, shell, startup, trace, traced, uninstall, updates, upgrade};
 
 /// The command-line switch that starts a helper.
 pub const SWITCH: &str = "--rid-worker";
@@ -49,8 +49,9 @@ pub enum Job {
     Uninstall { app_id: String, modify: bool, quiet: bool },
     /// Removes `targets` into the machine store. `ids` are the programs being removed (their folders are
     /// not counted as other programs'; their recordings are dropped once they are gone), `rule_names` the
-    /// names whose leftover rules widen the registry check.
-    Remove { label: String, ids: Vec<String>, rule_names: Vec<String>, targets: Vec<Target>, permanent: bool },
+    /// names whose leftover rules widen the registry check, `folders` where they are or were installed: what
+    /// is registered as running from there is theirs.
+    Remove { label: String, ids: Vec<String>, rule_names: Vec<String>, folders: Vec<String>, targets: Vec<Target>, permanent: bool },
     /// The global leftover scan's removal: every installed program counts as another program.
     RemoveOrphans { targets: Vec<Target>, permanent: bool },
     Restore { batch: String },
@@ -140,7 +141,7 @@ impl Executor {
                 let outcome = if modify { uninstall::modify(&app, cancel) } else { uninstall::uninstall(&app, quiet, cancel) };
                 to_value(outcome.map_err(err)?)
             }
-            Job::Remove { label, ids, rule_names, targets, permanent } => {
+            Job::Remove { label, ids, rule_names, folders, targets, permanent } => {
                 let installed = inventory::list_full().apps;
                 let removing: Vec<&str> = ids.iter().map(String::as_str).collect();
                 let others = scan::other_program_dirs(&removing, &installed);
@@ -149,6 +150,7 @@ impl Executor {
                     let app = App { name, ..App::default() };
                     keys.extend(rules::keys(&rules::fetch(crate::SERVER, &app)));
                 }
+                keys.extend(classes::proven(&targets, &folders, &roots, &others));
                 let mut report = if targets.is_empty() {
                     Report::default()
                 } else {
@@ -615,7 +617,7 @@ mod tests {
 
     #[test]
     fn messages_round_trip() {
-        let job = Job::Remove { label: "x".into(), ids: vec!["HKLM:64:a".into()], rule_names: vec![], targets: vec![Target::Dir { path: r"C:\x".into() }], permanent: true };
+        let job = Job::Remove { label: "x".into(), ids: vec!["HKLM:64:a".into()], rule_names: vec![], folders: vec![], targets: vec![Target::Dir { path: r"C:\x".into() }], permanent: true };
         let line = serde_json::to_string(&ToWorker::Job { id: 7, job }).unwrap();
         assert!(!line.contains('\n'));
         let Ok(ToWorker::Job { id: 7, job: Job::Remove { targets, permanent: true, .. } }) = serde_json::from_str(&line) else { panic!("{line}") };

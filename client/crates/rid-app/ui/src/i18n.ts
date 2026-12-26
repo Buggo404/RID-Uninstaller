@@ -717,6 +717,13 @@ const en = {
   "pick.none": "Select none",
   "pick.uninstall": "Uninstall (%s)",
   "pick.update": "Update (%s)",
+  "cat.all": "All",
+  "list.elsewhere": "Found in other categories:",
+  "wiz.usage": "Windows usage records (%s items)",
+  "wiz.usageNote": "Notes Windows kept about running this program, such as its tray icon settings. Leaving them does no harm.",
+  "ev.registration": "registered by the program",
+  "ev.usage_record": "usage record",
+  "prefs.startPage": "Page shown at start",
 };
 
 const zh: Record<keyof typeof en, string> = {
@@ -1435,6 +1442,13 @@ const zh: Record<keyof typeof en, string> = {
   "pick.none": "取消全选",
   "pick.uninstall": "卸载（%s）",
   "pick.update": "更新（%s）",
+  "cat.all": "全部",
+  "list.elsewhere": "其他分类中有匹配的程序：",
+  "wiz.usage": "Windows 使用记录（%s 项）",
+  "wiz.usageNote": "Windows 自己记下的使用痕迹，例如托盘图标设置。留着没有影响。",
+  "ev.registration": "程序注册的关联",
+  "ev.usage_record": "使用记录",
+  "prefs.startPage": "启动时打开",
 };
 
 const pt: Record<keyof typeof en, string> = {
@@ -2153,6 +2167,13 @@ const pt: Record<keyof typeof en, string> = {
   "pick.none": "Limpar seleção",
   "pick.uninstall": "Desinstalar (%s)",
   "pick.update": "Atualizar (%s)",
+  "cat.all": "Todos",
+  "list.elsewhere": "Encontrado em outras categorias:",
+  "wiz.usage": "Registros de uso do Windows (%s itens)",
+  "wiz.usageNote": "Anotações do Windows sobre o uso deste programa, como as configurações do ícone na bandeja. Mantê-las não causa problemas.",
+  "ev.registration": "registrado pelo programa",
+  "ev.usage_record": "registro de uso",
+  "prefs.startPage": "Página exibida ao iniciar",
 };
 
 const es: Record<keyof typeof en, string> = {
@@ -2871,6 +2892,13 @@ const es: Record<keyof typeof en, string> = {
   "pick.none": "Quitar selección",
   "pick.uninstall": "Desinstalar (%s)",
   "pick.update": "Actualizar (%s)",
+  "cat.all": "Todos",
+  "list.elsewhere": "Encontrado en otras categorías:",
+  "wiz.usage": "Registros de uso de Windows (%s elementos)",
+  "wiz.usageNote": "Notas de Windows sobre el uso de este programa, como los ajustes del icono de la bandeja. Conservarlas no causa ningún problema.",
+  "ev.registration": "registrado por el programa",
+  "ev.usage_record": "registro de uso",
+  "prefs.startPage": "Página al iniciar",
 };
 
 const ru: Record<keyof typeof en, string> = {
@@ -3589,6 +3617,13 @@ const ru: Record<keyof typeof en, string> = {
   "pick.none": "Снять выделение",
   "pick.uninstall": "Удалить (%s)",
   "pick.update": "Обновить (%s)",
+  "cat.all": "Все",
+  "list.elsewhere": "Найдено в других категориях:",
+  "wiz.usage": "Записи Windows об использовании (%s)",
+  "wiz.usageNote": "Заметки Windows об использовании программы, например настройки значка в области уведомлений. Их можно оставить без вреда.",
+  "ev.registration": "зарегистрировано программой",
+  "ev.usage_record": "запись об использовании",
+  "prefs.startPage": "Страница при запуске",
 };
 
 export type MsgKey = keyof typeof en;

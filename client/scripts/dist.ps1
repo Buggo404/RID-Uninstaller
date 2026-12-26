@@ -30,7 +30,7 @@ Copy-Item $setup[0].FullName $installer -Force
 $stage = Join-Path ([IO.Path]::GetTempPath()) "rid-portable-$PID"
 New-Item -ItemType Directory $stage | Out-Null
 try {
-    Copy-Item "$root\target\release\rid-app.exe" "$stage\Rid Uninstaller.exe"
+    Copy-Item "$root\target\release\Rid Uninstaller.exe" $stage
     Copy-Item "$root\target\release\rid.exe" $stage
     New-Item -ItemType File "$stage\portable" | Out-Null
     Compress-Archive "$stage\*" $archive -Force

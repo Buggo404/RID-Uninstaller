@@ -44,6 +44,13 @@ const themes = computed(() => [
   { value: "light" as const, label: t("prefs.schemeLight") },
   { value: "dark" as const, label: t("prefs.schemeDark") },
 ]);
+const startPages = computed(() => [
+  ...(["all", "apps", "system", "hidden", "store"] as const).map((value) => ({ value, label: t(`cat.${value}`) })),
+  { value: "recent" as const, label: t("cat.recent", "").replace(/\s*[(（].*$/, "") },
+  { value: "updates" as const, label: t("nav.updates") },
+  { value: "startup" as const, label: t("tb.startup") },
+  { value: "leftovers" as const, label: t("nav.leftovers") },
+]);
 const updateTree = computed(() => [
   { value: "collapsed" as const, label: t("prefs.updatesCollapsed") },
   { value: "expanded" as const, label: t("prefs.updatesExpanded") },
@@ -174,6 +181,7 @@ onUnmounted(() => returnFocus?.isConnected && returnFocus.focus());
             <h4>{{ t("prefs.groupAppearance") }}</h4>
             <PrefRow :label="bare('prefs.language')"><RSelect v-model="prefs.lang" :options="languages" :label="bare('prefs.language')" /></PrefRow>
             <PrefRow :label="bare('prefs.scheme')"><RSelect v-model="prefs.theme" :options="themes" :label="bare('prefs.scheme')" /></PrefRow>
+            <PrefRow :label="t('prefs.startPage')"><RSelect v-model="prefs.startPage" :options="startPages" :label="t('prefs.startPage')" /></PrefRow>
             <PrefRow :label="t('prefs.compact')" for="pref-compact"><input id="pref-compact" v-model="prefs.compact" class="switch" type="checkbox" role="switch" /></PrefRow>
           </section>
           <section class="pref-group">

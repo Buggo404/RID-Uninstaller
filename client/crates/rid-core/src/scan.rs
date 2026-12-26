@@ -10,7 +10,8 @@ use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_6
 
 use crate::inventory::App;
 use crate::safety::{self, Roots, norm, within};
-use crate::{cmdline, links, names};
+use crate::startup::expand_env;
+use crate::{classes, cmdline, links, names, usage};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -48,6 +49,10 @@ pub enum Evidence {
     Traced,
     /// Named by the rules server for this program.
     Rule,
+    /// A file type, menu entry or COM class that runs a file from the program's folder.
+    Registration,
+    /// Windows' own note of the program having been used.
+    UsageRecord,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -110,6 +115,19 @@ pub fn other_program_dirs(removing: &[&str], all: &[App]) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The folder `app` is or was installed in, for finding what still points into it. A proper uninstaller
+/// removes the folder and may yet leave its shortcuts and registry entries, so it need not exist.
+fn known_dir(app: &App, roots: &Roots, others: &[PathBuf]) -> Option<PathBuf> {
+    let dir = if app.install_location.is_empty() { uninstaller_dir(app)? } else { PathBuf::from(&app.install_location) };
+    let dir = safety::resolve(&dir);
+    safety::check_path(&dir, roots, others).is_ok().then_some(dir)
+}
+
+/// The folders of `apps`, gone or not, as proof for removing their registrations (see `classes::proven`).
+pub fn known_folders(apps: &[App], roots: &Roots, others: &[PathBuf]) -> Vec<String> {
+    apps.iter().filter_map(|a| known_dir(a, roots, others)).map(|d| d.to_string_lossy().into_owned()).collect()
+}
+
 /// The folder `app` is installed in, if it is one Rid would be allowed to remove.
 pub fn program_folder(app: &App, all: &[App], roots: &Roots) -> Option<PathBuf> {
     let others = other_program_dirs(&[&app.id], all);
@@ -118,15 +136,8 @@ pub fn program_folder(app: &App, all: &[App], roots: &Roots) -> Option<PathBuf> 
 
 /// The program's own folder, with whether that is certain enough to select by default.
 fn program_dir(app: &App, roots: &Roots, others: &[PathBuf], keys: &[String]) -> Option<(PathBuf, Evidence, bool)> {
-    let (dir, evidence) = if !app.install_location.is_empty() {
-        (PathBuf::from(&app.install_location), Evidence::InstallLocation)
-    } else {
-        (uninstaller_dir(app)?, Evidence::UninstallerFolder)
-    };
-    let dir = safety::resolve(&dir);
-    if !dir.is_dir() || safety::check_path(&dir, roots, others).is_err() {
-        return None;
-    }
+    let evidence = if app.install_location.is_empty() { Evidence::UninstallerFolder } else { Evidence::InstallLocation };
+    let dir = known_dir(app, roots, others).filter(|dir| dir.is_dir())?;
     let p = norm(&dir)?;
     let inside_other = others.iter().filter_map(|o| norm(o)).any(|o| within(&p, &o));
     // A folder inferred from the uninstaller must also be named after the program.
@@ -147,7 +158,7 @@ fn subdirs(dir: &Path) -> Vec<(String, PathBuf)> {
 /// `product`, found under `dir`. Returns whether everything in `dir` was one.
 fn shortcuts(dir: &Path, program: Option<&str>, product: Option<&str>, depth: u32, found: &mut Vec<PathBuf>) -> bool {
     let ours = |lnk: &Path| {
-        program.is_some_and(|p| links::target(lnk).and_then(|t| norm(&t)).is_some_and(|t| within(&t, p)))
+        program.is_some_and(|p| links::target(lnk).and_then(|t| norm(Path::new(&expand_env(&t.to_string_lossy())))).is_some_and(|t| within(&t, p)))
             || product.is_some_and(|code| links::msi_product(lnk).is_some_and(|c| c.eq_ignore_ascii_case(code)))
     };
     let Ok(entries) = fs::read_dir(dir) else { return false };
@@ -237,7 +248,7 @@ pub fn scan(app: &App, all: &[App], roots: &Roots) -> Vec<Leftover> {
     let mut out = Vec::new();
 
     let program = program_dir(app, roots, &others, &keys);
-    let program_norm = program.as_ref().and_then(|(dir, ..)| norm(dir));
+    let program_norm = known_dir(app, roots, &others).and_then(|dir| norm(&dir));
     if let Some((dir, evidence, certain)) = &program {
         out.push(leftover(Target::Dir { path: dir.to_string_lossy().into_owned() }, *evidence, *certain));
     }
@@ -284,11 +295,17 @@ pub fn scan(app: &App, all: &[App], roots: &Roots) -> Vec<Leftover> {
     }
 
     out.extend(scan_registry(app, &keys, publisher.as_deref(), unique, program_norm.as_deref()));
+    if let Some(program) = &program_norm {
+        // A folder only known from the uninstaller in it may hold more than this program.
+        let sure = !app.install_location.is_empty() || Path::new(program).file_name().is_some_and(|n| names::is_program(&n.to_string_lossy(), &keys));
+        out.extend(classes::registered(program).into_iter().map(|key| leftover(Target::RegKey { key }, Evidence::Registration, sure)));
+        out.extend(usage::records(program, roots).into_iter().map(|target| leftover(target, Evidence::UsageRecord, false)));
+    }
     out
 }
 
 /// Does a command line or image path start with a file inside `dir` (in `norm` form)?
-fn runs_from(command: &str, dir: &str) -> bool {
+pub(crate) fn runs_from(command: &str, dir: &str) -> bool {
     let c = command.trim().trim_start_matches('"').trim_start_matches(r"\??\").replace('/', "\\").to_lowercase();
     c.strip_prefix(dir).is_some_and(|rest| rest.starts_with('\\'))
 }

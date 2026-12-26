@@ -14,7 +14,7 @@ use rid_core::scan::{self, Leftover, Target};
 use rid_core::paths::Scope;
 use rid_core::worker::{self, Job};
 use rid_core::proxy::Route;
-use rid_core::{ai, downloads, elevation, facts, icons, installer, orphans, owner, paths, proxy, rules, secrets, selfupdate, shell, startup, traced, uninstall, updates, upgrade};
+use rid_core::{ai, classes, downloads, dropfiles, elevation, facts, icons, installer, links, orphans, owner, paths, proxy, rules, secrets, selfupdate, shell, startup, traced, uninstall, updates, upgrade};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{Emitter, Manager};
@@ -262,8 +262,9 @@ fn trace_forget(state: State, id: String) -> CmdResult {
 enum Launch {
     /// `--trace <setup file>`
     Trace { path: String },
-    /// `--uninstall-shortcut <file.lnk>`: the window finds the program, as for something dropped on it.
-    Uninstall { shortcut: String },
+    /// `--uninstall-shortcut <file.lnk>`, or only paths: what was dropped on Rid's icon, which Explorer hands over
+    /// that way. The window finds the programs, as for something dropped on it.
+    Uninstall { paths: Vec<String> },
     /// `--startup`
     Startup,
     /// `--store-apps`
@@ -276,13 +277,14 @@ fn launch_request() -> Option<Launch> {
     launch(&std::env::args().skip(1).collect::<Vec<_>>())
 }
 
-/// What a command line asks for (Explorer's context menu starts Rid this way).
+/// What a command line asks for (Explorer's context menu and drops on the icon start Rid this way).
 fn launch(args: &[String]) -> Option<Launch> {
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["--trace", path] => Some(Launch::Trace { path: path.into() }),
-        ["--uninstall-shortcut", shortcut] => Some(Launch::Uninstall { shortcut: shortcut.into() }),
+        ["--uninstall-shortcut", shortcut] => Some(Launch::Uninstall { paths: vec![shortcut.into()] }),
         ["--startup"] => Some(Launch::Startup),
         ["--store-apps"] => Some(Launch::StoreApps),
+        [first, ..] if !first.starts_with('-') && args.iter().all(|a| Path::new(a).is_absolute()) => Some(Launch::Uninstall { paths: args.to_vec() }),
         _ => None,
     }
 }
@@ -1137,6 +1139,7 @@ fn remove(state: &AppState, label: &str, ids: &[String], apps: &[App], targets: 
         // that what may be removed is exactly what the scan could have offered.
         let mut keys = worker::recorded_keys(ids);
         keys.extend(apps.iter().flat_map(|a| rules::keys(&rules::cached(a))));
+        keys.extend(classes::proven(&mine, &scan::known_folders(apps, &roots, &others), &roots, &others));
         let mut report = ops::remove_in(Scope::User, label, &mine, &roots, &others, &keys).map_err(err)?;
         if permanent {
             ops::make_permanent(&mut report);
@@ -1154,6 +1157,7 @@ fn remove(state: &AppState, label: &str, ids: &[String], apps: &[App], targets: 
             label: label.into(),
             ids: ids.to_vec(),
             rule_names: apps.iter().map(|a| a.name.clone()).collect(),
+            folders: scan::known_folders(apps, &roots, &[]),
             targets: machine,
             permanent,
         };
@@ -1383,6 +1387,21 @@ fn save_window(window: &tauri::Window) {
     }
 }
 
+/// Up to 0.3.4 the program file was called rid-app.exe. The installer corrects its own shortcuts; the ones
+/// each user made, on the taskbar above all, are corrected here.
+fn follow_new_name() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let old = exe.with_file_name("rid-app.exe");
+    if paths::is_portable() || exe == old || old.exists() {
+        return;
+    }
+    let roots = Roots::from_system();
+    let quick = roots.roaming.join(r"Microsoft\Internet Explorer\Quick Launch");
+    let pinned = quick.join("User Pinned");
+    let dirs = [pinned.join("TaskBar"), pinned.join("StartMenu"), quick, roots.desktops[0].clone(), roots.start_menus[0].clone()];
+    links::repoint(&dirs, &old, &exe);
+}
+
 fn main() {
     // The elevated helper: no window, no single-instance hand-over; it only serves the window that started it.
     let args: Vec<String> = std::env::args().collect();
@@ -1416,6 +1435,7 @@ fn main() {
             }
         });
     }
+    std::thread::spawn(follow_new_name);
     inventory::warm_up();
     let mut builder = tauri::Builder::default();
     // Starting Rid again hands the request to the window that is already open. Debug builds
@@ -1453,6 +1473,14 @@ fn main() {
             if let Some(window) = app.get_webview_window("main") {
                 if let Ok(hwnd) = window.hwnd() {
                     app.state::<AppState>().elevated.set_parent(hwnd.0 as isize);
+                    if elevation::is_elevated() {
+                        let id = &app.config().identifier;
+                        dropfiles::accept_hand_over(&format!("{id}-sic"), &format!("{id}-siw"));
+                        let handle = app.handle().clone();
+                        dropfiles::accept(hwnd.0 as isize, move |files| {
+                            let _ = handle.emit("files-dropped", files);
+                        });
+                    }
                 }
                 restore_window(&window);
                 let dark = match read_prefs().get("theme").and_then(Value::as_str) {
@@ -1544,6 +1572,20 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_dropped_on_the_icon_is_looked_up() {
+        let asked = |args: &[&str]| launch(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+        let paths = |args: &[&str]| match asked(args) {
+            Some(Launch::Uninstall { paths }) => paths,
+            _ => Vec::new(),
+        };
+        let dropped = [r"C:\Users\me\Desktop\An app.lnk", r"D:\Tools\b.exe"];
+        assert_eq!(paths(&dropped), dropped);
+        assert_eq!(paths(&["--uninstall-shortcut", dropped[0]]), [dropped[0]]);
+        assert!(asked(&[]).is_none() && asked(&["b.exe"]).is_none() && asked(&["--other", dropped[0]]).is_none());
+        assert!(matches!(asked(&["--trace", dropped[1]]), Some(Launch::Trace { .. })));
+    }
 
     #[test]
     fn lanes_work_side_by_side_but_never_on_the_same_tool() {

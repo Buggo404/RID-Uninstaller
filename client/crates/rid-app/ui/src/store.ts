@@ -25,7 +25,7 @@ import { type Task, type UpgradeEvent, applyEvent, finished, newTask, reset, ret
 const RECENT_DAYS = 7;
 
 export type View = "uninstaller" | "startup" | "updates" | "leftovers";
-export type ListCategory = Category | "recent";
+export type ListCategory = Category | "recent" | "all";
 export type JobMode = "uninstall" | "modify" | "force" | "entry";
 
 export interface Row {
@@ -51,6 +51,13 @@ export const dropped = ref<{ paths: string[]; shell?: boolean } | null>(null);
 /// The install-and-trace dialog: `null` closed, otherwise open (optionally appending to a program).
 export const tracing = ref<{ appendTo?: App; path?: string } | null>(null);
 export const tracedView = ref<TraceRecord | null>(null);
+
+/** The page chosen in Preferences; to be called once those are read. */
+export function openStartPage() {
+  const page = prefs.startPage;
+  if (page === "updates" || page === "startup" || page === "leftovers") view.value = page;
+  else category.value = page;
+}
 
 /** Parents whose expand state differs from the default set in preferences. */
 const toggled = reactive(new Set<string>());
@@ -106,17 +113,29 @@ function compare(a: App, b: App): number {
   return desc ? -r : r;
 }
 
+const query = computed(() => filter.value.trim().toLowerCase());
+const matches = (a: App) => !query.value || a.name.toLowerCase().includes(query.value) || a.publisher.toLowerCase().includes(query.value);
+const inCategory = (a: App) => category.value === "all" || (category.value === "recent" ? isRecent(a) : a.category === category.value);
+/** Has a row of its own rather than one below its parent's. */
+const onTop = (a: App) => !(a.parent && byId.value.has(a.parent));
+const kidsOf = (a: App) => (prefs.showUpdates ? (childrenOf.value.get(a.id) ?? []) : []);
+
+/** How many programs of the other categories the search would find, by category. */
+export const elsewhere = computed(() => {
+  const found = new Map<Category, number>();
+  if (!query.value) return found;
+  for (const a of inv.value.apps) {
+    if (onTop(a) && !inCategory(a) && (matches(a) || kidsOf(a).some(matches))) found.set(a.category, (found.get(a.category) ?? 0) + 1);
+  }
+  return found;
+});
+
 export const rows = computed<Row[]>(() => {
-  const q = filter.value.trim().toLowerCase();
-  const matches = (a: App) => !q || a.name.toLowerCase().includes(q) || a.publisher.toLowerCase().includes(q);
+  const q = query.value;
   const out: Row[] = [];
-  const top = inv.value.apps.filter(
-    (a) =>
-      (category.value === "recent" ? isRecent(a) : a.category === category.value) &&
-      !(a.parent && byId.value.has(a.parent)),
-  );
+  const top = inv.value.apps.filter((a) => inCategory(a) && onTop(a));
   for (const app of top.sort(compare)) {
-    const kids = prefs.showUpdates ? (childrenOf.value.get(app.id) ?? []) : [];
+    const kids = kidsOf(app);
     const hits = q ? kids.filter(matches) : kids;
     if (!matches(app) && !(q && hits.length)) continue;
     const open =
@@ -492,7 +511,7 @@ export function locate(kind: SpotKind, id: string): boolean {
     // Child rows only show under their parent; with them switched off the parent stands for them.
     const shown = parent && !prefs.showUpdates ? parent : app;
     view.value = "uninstaller";
-    category.value = shown.category;
+    if (category.value !== "all") category.value = shown.category;
     if (parent && shown === app && prefs.updates !== "always" && (prefs.updates === "expanded") === toggled.has(parent.id)) {
       if (toggled.has(parent.id)) toggled.delete(parent.id);
       else toggled.add(parent.id);

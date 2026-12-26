@@ -6,6 +6,8 @@ export const defaults = {
   lang: "auto" as "auto" | "en" | "zh" | "pt" | "es" | "ru",
   theme: "auto" as "auto" | "light" | "dark",
   compact: false,
+  /** What the window opens with: a category of the program list, or another page. */
+  startPage: "apps" as "all" | "apps" | "system" | "hidden" | "store" | "recent" | "updates" | "startup" | "leftovers",
   /** Per table: the user's column order and the widths they dragged columns to. */
   tables: {} as Record<string, { order: string[]; widths: Record<string, number> }>,
   /** Whether the navigation sidebar is expanded, and whether the details panel is shown. */
@@ -77,6 +79,7 @@ export type Prefs = typeof defaults;
 const choices: Partial<Record<keyof Prefs, readonly string[]>> = {
   lang: ["auto", "en", "zh", "pt", "es", "ru"],
   theme: ["auto", "light", "dark"],
+  startPage: ["all", "apps", "system", "hidden", "store", "recent", "updates", "startup", "leftovers"],
   quarantine: ["7", "30", "90", "never"],
   downloadKeep: ["7", "30", "90", "never"],
   updates: ["collapsed", "expanded", "always"],

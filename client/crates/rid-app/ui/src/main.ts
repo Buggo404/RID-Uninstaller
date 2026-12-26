@@ -1,6 +1,7 @@
 import { createApp } from "vue";
 import App from "./App.vue";
 import { loadPrefs } from "./prefs";
+import { openStartPage } from "./store";
 import "./style.css";
 import "./controls.css";
 
@@ -24,4 +25,7 @@ document.addEventListener(
   true,
 );
 
-loadPrefs().then(() => createApp(App).mount("#app"));
+loadPrefs().then(() => {
+  openStartPage();
+  createApp(App).mount("#app");
+});

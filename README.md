@@ -58,9 +58,9 @@ In the portable edition, `data` holds your settings and the records of what you 
 | Feature | What you can do |
 | --- | --- |
 | Search | Press `Ctrl+K` to search programs, startup entries, updates and leftovers at once. Chinese names can be found by pinyin or initials. |
-| Drag and drop | Drop shortcuts, programs or folders on the window to uninstall what they belong to. RID asks when the match is not clear. |
+| Drag and drop | Drop shortcuts, programs or folders on the window, or on RID's desktop icon, to uninstall what they belong to. RID asks when the match is not clear. |
 | Installed programs | Browse registry and MSI entries, Microsoft Store apps, and software installed through Steam, Scoop and Chocolatey in one list. |
-| Post-uninstall scan | Review folders, registry entries, services and shortcuts tied to the program you just removed. Each finding shows its evidence. |
+| Post-uninstall scan | Review folders, registry entries, file associations, services and shortcuts tied to the program you just removed. Each finding shows its evidence. Usage records kept by Windows are listed separately and never preselected. |
 | Leftovers overview | Look for broken references and possible remnants of earlier uninstalls without selecting a program first. |
 | Force removal | Review and remove an app's remaining files and registry entries when its own uninstaller is missing or broken. |
 | Batch and silent uninstall | Click a program's icon to pick several and uninstall them together. Ctrl and Shift work as well. Use silent mode when the original installer supports it. |
@@ -265,9 +265,9 @@ RID 是一款适用于 Windows 10 / 11（x64）的免费开源卸载工具。使
 | 功能 | 用途 |
 | --- | --- |
 | 全局搜索 | 按 `Ctrl+K` 同时搜索程序、启动项、更新和残留，中文名称支持拼音和首字母。 |
-| 拖放卸载 | 把快捷方式、程序或文件夹拖进窗口，即可卸载对应的软件。无法确定归属时由你选择。 |
+| 拖放卸载 | 把快捷方式、程序或文件夹拖进窗口，或拖到 RID 的桌面图标上，即可卸载对应的软件。无法确定归属时由你选择。 |
 | 已安装程序 | 在同一列表查看注册表登记的程序、MSI、Microsoft Store 应用，以及 Steam、Scoop 和 Chocolatey 安装的软件。 |
-| 卸载后扫描 | 查找与刚卸载的程序有关的文件夹、注册表项、服务和快捷方式，逐项显示依据。 |
+| 卸载后扫描 | 查找与刚卸载的程序有关的文件夹、注册表项、文件关联、服务和快捷方式，逐项显示依据。Windows 自己留下的使用记录单独列出，默认不勾选。 |
 | 残留总览 | 不必先选中程序，也能查找失效引用和以前卸载软件时可能留下的内容。 |
 | 强制删除 | 卸载器损坏或丢失时，检查并清理程序留下的文件和注册表项。 |
 | 批量与静默卸载 | 点击程序图标即可多选并一起卸载，也可使用 Ctrl 和 Shift 选择。原安装程序支持时，可以使用静默模式。 |

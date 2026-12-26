@@ -6,10 +6,12 @@ use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
 use windows::Win32::System::ApplicationInstallationAndServicing::MsiGetShortcutTargetW;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile,
-    STGM_READ,
+    STGM_READ, STGM_READWRITE,
 };
 use windows::Win32::UI::Shell::{IShellLinkW, SHGetNameFromIDList, SIGDN_DESKTOPABSOLUTEPARSING, SLGP_RAWPATH, ShellLink};
 use windows::core::{HSTRING, Interface, PWSTR};
+
+use crate::safety::norm;
 
 /// COM stays initialised on this thread for as long as the value lives.
 pub struct Com(bool);
@@ -70,6 +72,32 @@ pub fn target(lnk: &Path) -> Option<PathBuf> {
     read(lnk)?.path
 }
 
+/// Makes the shortcuts directly in `dirs` that lead to `old` lead to `new`, and leaves everything else about
+/// them. Returns how many there were.
+pub fn repoint(dirs: &[PathBuf], old: &Path, new: &Path) -> usize {
+    let _com = Com::init();
+    let wanted = norm(old);
+    let links = dirs.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|e| e.path());
+    links
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")))
+        .filter(|p| wanted.is_some() && target(p).and_then(|t| norm(&t)) == wanted)
+        .filter(|p| {
+            // SAFETY: plain COM calls on an object owned by this block.
+            unsafe {
+                (|| {
+                    let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+                    let file = link.cast::<IPersistFile>()?;
+                    let name = HSTRING::from(p.as_os_str());
+                    file.Load(&name, STGM_READWRITE)?;
+                    link.SetPath(&HSTRING::from(new.as_os_str()))?;
+                    file.Save(&name, true)
+                })()
+            }
+            .is_ok()
+        })
+        .count()
+}
+
 /// The product code (`{GUID}`) of the Windows Installer product an "advertised" shortcut
 /// belongs to. Such shortcuts carry no file path; Installer resolves them when clicked.
 pub fn msi_product(lnk: &Path) -> Option<String> {
@@ -77,4 +105,31 @@ pub fn msi_product(lnk: &Path) -> Option<String> {
     // SAFETY: `code` has the 39 characters (GUID + NUL) the API documents for a product code.
     let status = unsafe { MsiGetShortcutTargetW(&HSTRING::from(lnk.as_os_str()), Some(PWSTR(code.as_mut_ptr())), None, None) };
     (status == 0).then(|| String::from_utf16_lossy(&code[..38]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::Sandbox;
+
+    #[test]
+    fn shortcuts_follow_a_renamed_program() {
+        let s = Sandbox::new("repoint");
+        let dir = s.dir("Pinned");
+        let (old, new, other) = (s.0.join(r"App\rid-app.exe"), s.file(r"App\Rid Uninstaller.exe"), s.file(r"App\rid.exe"));
+        let _com = Com::init();
+        for (name, to) in [("RID", &old), ("Other", &other)] {
+            // SAFETY: plain COM calls on an object owned by this block.
+            unsafe {
+                let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+                link.SetPath(&HSTRING::from(to.as_os_str())).unwrap();
+                link.SetArguments(&HSTRING::from("--startup")).unwrap();
+                link.cast::<IPersistFile>().unwrap().Save(&HSTRING::from(dir.join(format!("{name}.lnk")).as_os_str()), true).unwrap();
+            }
+        }
+        assert_eq!(repoint(std::slice::from_ref(&dir), &old, &new), 1);
+        assert_eq!(target(&dir.join("RID.lnk")).and_then(|t| norm(&t)), norm(&new));
+        assert_eq!(target(&dir.join("Other.lnk")).and_then(|t| norm(&t)), norm(&other));
+        assert_eq!(repoint(&[dir], &old, &new), 0);
+    }
 }

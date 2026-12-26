@@ -33,8 +33,8 @@ $script:auto = [System.Windows.Automation.AutomationElement]
 $script:scope = [System.Windows.Automation.TreeScope]::Descendants
 $script:shots = "$env:TEMP\rid-shots"
 
-function Rid-Proc { Get-Process rid-app -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1 }
-function Rid-Start { $p = Start-Process "D:\Project_Code\Rid\client\target\release\rid-app.exe" -PassThru; foreach ($i in 1..60) { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 100 }; Start-Sleep -Milliseconds 2500; $p }
+function Rid-Proc { Get-Process 'Rid Uninstaller' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1 }
+function Rid-Start { $p = Start-Process "D:\Project_Code\Rid\client\target\release\Rid Uninstaller.exe" -PassThru; foreach ($i in 1..60) { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { break }; Start-Sleep -Milliseconds 100 }; Start-Sleep -Milliseconds 2500; $p }
 function Rid-Front { $p = Rid-Proc; [void][RidUi]::SetForegroundWindow($p.MainWindowHandle); Start-Sleep -Milliseconds 400 }
 function Rid-Rect { $r = New-Object RidUi+RECT; [void][RidUi]::GetWindowRect((Rid-Proc).MainWindowHandle, [ref]$r); $r }
 function Rid-Shot($name) { Rid-Front; & "D:\Project_Code\Rid\client\scripts\shot.ps1" -ProcessId (Rid-Proc).Id -Out "$shots\$name.png" | Out-Null }

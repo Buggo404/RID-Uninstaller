@@ -55,10 +55,17 @@ const title = computed(() => {
 });
 
 const isFile = (l: Leftover) => l.target.kind === "dir" || l.target.kind === "file";
-const groups = computed(() => [
-  { title: t("wiz.files", found.value.filter(isFile).length), items: found.value.filter(isFile) },
-  { title: t("wiz.registry", found.value.filter((l) => !isFile(l)).length), items: found.value.filter((l) => !isFile(l)) },
-]);
+const isUsage = (l: Leftover) => l.evidence === "usage_record";
+const groups = computed(() => {
+  const files = found.value.filter(isFile);
+  const usage = found.value.filter(isUsage);
+  const registry = found.value.filter((l) => !isFile(l) && !isUsage(l));
+  return [
+    { title: t("wiz.files", files.length), items: files, note: "" },
+    { title: t("wiz.registry", registry.length), items: registry, note: "" },
+    { title: t("wiz.usage", usage.length), items: usage, note: t("wiz.usageNote") },
+  ];
+});
 const fileKb = computed(() => found.value.filter(isFile).reduce((sum, l) => sum + l.size_kb, 0));
 const failures = computed(() => result.value?.log.filter((l) => !l.ok) ?? []);
 const left = () => (props.mode === "entry" && failures.value.length ? props.apps.map((a) => a.id) : [...failed.value.map((a) => a.id), ...unfinished.value.map((r) => r.id)]);
@@ -397,6 +404,7 @@ onMounted(() =>
             />
             {{ g.title }}
           </label>
+          <p v-if="g.note" class="note trace-note">{{ g.note }}</p>
           <label v-for="(l, i) in g.items" :key="i" class="trace" @contextmenu.prevent.stop="askLeftover(l, $event)">
             <input v-model="l.checked" type="checkbox" />
             <span class="trace-path">
@@ -410,7 +418,7 @@ onMounted(() =>
         </section>
       </div>
       <div class="dialog-buttons">
-        <span class="note">{{ t("wiz.summary", groups[0].items.length, formatSize(fileKb) || "0 KB", groups[1].items.length) }}</span>
+        <span class="note">{{ t("wiz.summary", groups[0].items.length, formatSize(fileKb) || "0 KB", groups[1].items.length + groups[2].items.length) }}</span>
         <span class="spacer"></span>
         <button type="button" class="btn" @click="exportXml">{{ t("wiz.exportXml") }}</button>
         <button type="button" class="btn" @click="close">{{ t("btn.cancel") }}</button>

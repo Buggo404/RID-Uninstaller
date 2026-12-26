@@ -217,7 +217,7 @@ export interface Answer {
 
 export type LaunchRequest =
   | { kind: "trace"; path: string }
-  | { kind: "uninstall"; shortcut: string }
+  | { kind: "uninstall"; paths: string[] }
   | { kind: "startup" }
   | { kind: "store_apps" };
 
@@ -304,7 +304,9 @@ export type Evidence =
   | "runs_from_folder"
   | "installer_record"
   | "traced"
-  | "rule";
+  | "rule"
+  | "registration"
+  | "usage_record";
 
 export interface Leftover {
   app_id: string;
