@@ -24,7 +24,7 @@ $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\si
     Sort-Object FullName | Select-Object -Last 1
 if (-not $signtool) { throw 'signtool.exe not found; install the Windows SDK' }
 
-$binaries = "$root\target\release\rid-app.exe", "$root\target\release\rid.exe"
+$binaries = "$root\target\release\Rid Uninstaller.exe", "$root\target\release\rid.exe"
 $version = (Get-Content "$root\crates\rid-app\tauri.conf.json" -Raw | ConvertFrom-Json).version
 $files = if ($Stage -eq 'binaries') { $binaries } else {
     # They go into the portable archive as they are now.

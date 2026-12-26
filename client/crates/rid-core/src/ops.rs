@@ -17,7 +17,7 @@ use winreg::{RegKey, RegValue};
 use crate::paths::Scope;
 use crate::safety::{self, Roots, norm, within};
 use crate::scan::Target;
-use crate::{elevation, paths, tasks};
+use crate::{elevation, paths, tasks, usage};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const QUARANTINE: &str = "RidQuarantine";
@@ -381,7 +381,7 @@ impl Removal<'_> {
         if self.traced_keys.iter().any(|t| t.eq_ignore_ascii_case(key)) {
             safety::check_key_traced(key).map_err(io::Error::other)?;
         } else {
-            safety::check_key(key).map_err(io::Error::other)?;
+            safety::check_key(key).or_else(|denied| usage::check_key(key).map_err(|_| denied)).map_err(io::Error::other)?;
         }
         let (root, path) = split_key(key)?;
         if root.open_subkey_with_flags(&path, KEY_READ | KEY_WOW64_64KEY).is_err() {
@@ -395,7 +395,7 @@ impl Removal<'_> {
     }
 
     fn reg_value(&mut self, key: &str, name: &str) -> io::Result<String> {
-        safety::check_value(key).map_err(io::Error::other)?;
+        safety::check_value(key).or_else(|denied| usage::check_value(key, name).map_err(|_| denied)).map_err(io::Error::other)?;
         let (root, path) = split_key(key)?;
         let k = root.open_subkey_with_flags(&path, KEY_ALL_ACCESS | KEY_WOW64_64KEY)?;
         let Ok(value) = k.get_raw_value(name) else { return Ok("already gone".into()) };

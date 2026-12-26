@@ -693,6 +693,10 @@ input:is([type="checkbox"], [type="radio"]):disabled {
   font-size: 12px;
 }
 
+.trace-note {
+  margin: 0 0 4px 26px;
+}
+
 .trace {
   display: grid;
   grid-template-columns: auto 1fr auto 64px;

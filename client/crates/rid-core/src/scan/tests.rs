@@ -135,3 +135,33 @@ fn command_lines_are_matched_against_the_program_folder() {
     assert!(!runs_from(r"C:\Program Files\App", &dir));
     assert!(!runs_from(r"\SystemRoot\System32\drivers\x.sys", &dir));
 }
+
+/// Reported in issue #20: after a proper uninstaller had removed the folder, nothing that pointed into it was found.
+#[test]
+fn what_points_into_a_folder_already_gone_is_found() {
+    use winreg::enums::HKEY_CURRENT_USER;
+    let s = Sandbox::new("gone");
+    let roots = s.roots();
+    let mut a = app("HKCU:64:RidTestGone", "RidTestGone 2");
+    let folder = s.0.join(r"Apps\RidTestGone");
+    a.install_location = folder.to_string_lossy().into_owned();
+    let exe = folder.join("app.exe").to_string_lossy().into_owned();
+
+    let user = RegKey::predef(HKEY_CURRENT_USER);
+    let app_path = r"Software\Microsoft\Windows\CurrentVersion\App Paths\RidTestGone.exe";
+    let class = r"Software\Classes\RidTestGone.file";
+    let used = r"Software\Microsoft\Windows\CurrentVersion\Explorer\FeatureUsage\AppSwitched";
+    user.create_subkey(app_path).unwrap().0.set_value("", &exe).unwrap();
+    user.create_subkey(format!(r"{class}\shell\open\command")).unwrap().0.set_value("", &format!("\"{exe}\" \"%1\"")).unwrap();
+    user.create_subkey(used).unwrap().0.set_value(&exe, &1u32).unwrap();
+    let found = scan(&a, &[a.clone()], &roots);
+    let gone_dir = !found.iter().any(|l| matches!(l.target, Target::Dir { .. }));
+    let _ = user.delete_subkey_all(app_path);
+    let _ = user.delete_subkey_all(class);
+    let _ = user.create_subkey(used).unwrap().0.delete_value(&exe);
+
+    assert!(gone_dir, "a folder that is gone is no leftover");
+    let mut kinds: Vec<(Evidence, bool)> = found.iter().map(|l| (l.evidence, l.certain)).collect();
+    kinds.dedup();
+    assert_eq!(kinds, [(Evidence::RunsFromFolder, true), (Evidence::Registration, true), (Evidence::UsageRecord, false)]);
+}

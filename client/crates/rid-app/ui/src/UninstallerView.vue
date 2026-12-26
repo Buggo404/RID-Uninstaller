@@ -7,7 +7,7 @@ import { type MsgKey, lang, locales, t } from "./i18n";
 import { type SortKey, prefs } from "./prefs";
 import PickBar from "./PickBar.vue";
 import PickIcon from "./PickIcon.vue";
-import { type Row, category, clearPicks, pickedFirst, picking, current, filter, isRecent, loading, rows, selected, selection, setOpen, sizeOf, spotlight, start } from "./store";
+import { type Row, category, clearPicks, pickedFirst, picking, current, elsewhere, filter, isRecent, loading, rows, selected, selection, setOpen, sizeOf, spotlight, start } from "./store";
 import TableHead from "./TableHead.vue";
 import { showMenu } from "./ui";
 
@@ -265,6 +265,10 @@ watch(
         <button type="button" class="btn ghost" @click="filter = ''">{{ t("list.reset") }}</button>
       </p>
       <p v-else-if="!rows.length" class="empty">{{ t("list.empty", categoryName) }}</p>
+      <div v-if="elsewhere.size" class="elsewhere" role="status">
+        <span>{{ t("list.elsewhere") }}</span>
+        <button v-for="[c, n] in elsewhere" :key="c" type="button" class="btn" @click="category = c">{{ t(`cat.${c}`) }} · {{ n }}</button>
+      </div>
     </section>
       <PickBar :show="picking" :text="[t('pick.programs', selection.length), formatSize(totalSize)].filter(Boolean).join(' · ')" @clear="clearPicks">
         <button v-if="selection.every(canUninstall)" type="button" class="pick-go" @click="start('uninstall')">{{ t("pick.uninstall", selection.length) }}</button>

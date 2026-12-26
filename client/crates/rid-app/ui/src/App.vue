@@ -130,6 +130,7 @@ const glyphs = {
   refresh: "M20 12a8 8 0 1 1-2.3-5.7 M20 4v3h-3",
   prefs: "M4 7h10 M18 7h2 M4 12h4 M12 12h8 M4 17h12 M20 17h0 M16 5v4 M10 10v4 M18 15v4",
   help: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 .9-1 1.7 M12 17h.01",
+  all: "M8 6h12 M8 12h12 M8 18h12 M4 6h.01 M4 12h.01 M4 18h.01",
   apps: "M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z",
   system: "M3 5h18v11H3z M8 20h8 M12 16v4",
   hidden: "M3 12s3.5-6 9-6 9 6 9 6-3.5 6-9 6-9-6-9-6z M4 4l16 16",
@@ -148,6 +149,7 @@ const glyphs = {
 };
 
 const categories: { id: ListCategory; glyph: keyof typeof glyphs }[] = [
+  { id: "all", glyph: "all" },
   { id: "apps", glyph: "apps" },
   { id: "system", glyph: "system" },
   { id: "hidden", glyph: "hidden" },
@@ -240,7 +242,7 @@ const ownUpdateText = computed(() => {
   return own.phase === "installing" ? t("upd.busy") : own.phase === "ready" ? t("upd.navReady", own.release.version) : t("upd.nav", own.release.version);
 });
 
-const counts = computed(() => Object.fromEntries(categories.map((c) => [c.id, inv.value.apps.filter((a) => a.category === c.id).length])));
+const counts = computed(() => Object.fromEntries(categories.map((c) => [c.id, inv.value.apps.filter((a) => c.id === "all" || a.category === c.id).length])));
 const moreItems = computed<MenuItem[]>(() => menus.value.map((m) => ({ label: m.label, children: m.items, disabled: !m.items.length })));
 const orphanGroups = computed(() => [
   { value: "all" as const, label: t("or.all") },
@@ -388,9 +390,9 @@ function handleLaunch(request: LaunchRequest | null) {
   if (!request) return;
   if (occupied()) return void notify(t("launch.busy"));
   if (request.kind === "startup") view.value = "startup";
-  else if (request.kind === "store_apps") category.value = "store";
+  else if (request.kind === "store_apps") show("store");
   else if (request.kind === "trace") tracing.value = { path: request.path };
-  else dropped.value = { paths: [request.shortcut], shell: true };
+  else dropped.value = { paths: request.paths, shell: true };
 }
 
 onMounted(() => {
@@ -407,14 +409,19 @@ onMounted(() => {
     .catch(report);
   // Rid started again while this window is open: the request comes here instead.
   void listen<LaunchRequest>("launch", (e) => handleLaunch(e.payload));
+  const take = (paths: string[]) => {
+    if (!paths.length || occupied()) return;
+    menu.value = null;
+    openMenu.value = false;
+    dropped.value = { paths };
+  };
   void win.onDragDropEvent(({ payload }) => {
     if (payload.type === "over") return;
     dragging.value = payload.type === "enter" && !occupied();
-    if (payload.type !== "drop" || !payload.paths.length || occupied()) return;
-    menu.value = null;
-    openMenu.value = false;
-    dropped.value = { paths: payload.paths };
+    if (payload.type === "drop") take(payload.paths);
   });
+  // The same while Rid runs as administrator, where Windows only lets the finished drop through.
+  void listen<string[]>("files-dropped", (e) => take(e.payload));
   // The window was asked to close while something changes the system.
   let asked = false;
   void listen("close-busy", async () => {

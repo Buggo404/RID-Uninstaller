@@ -119,7 +119,7 @@ fn main() -> ExitCode {
                 // Explorer starts the window program, which sits beside this one.
                 rid_core::shell::set_context_menu(
                     switch == "on",
-                    &cli.with_file_name("rid-app.exe"),
+                    &cli.with_file_name("Rid Uninstaller.exe"),
                     "Install and trace with Rid Uninstaller",
                     "Uninstall with Rid Uninstaller",
                 )
@@ -321,7 +321,9 @@ fn remove(app: &App, targets: &[Target], opts: &Options, out: &mut Map<String, V
     // removed (and is recorded in theirs), and the rest is reported as needing an administrator.
     let roots = Roots::from_system();
     let scope = if rid_core::elevation::is_elevated() { rid_core::paths::Scope::Machine } else { rid_core::paths::Scope::User };
-    let report = ops::remove_in(scope, &app.name, targets, &roots, &others, &[]).map_err(|e| e.to_string())?;
+    let folders = scan::known_folders(std::slice::from_ref(app), &roots, &others);
+    let keys = rid_core::classes::proven(targets, &folders, &roots, &others);
+    let report = ops::remove_in(scope, &app.name, targets, &roots, &others, &keys).map_err(|e| e.to_string())?;
     for entry in &report.log {
         say!(opts.json, "  {} {}  ({})", if entry.ok { "ok    " } else { "FAILED" }, describe(&entry.target), entry.message);
     }
