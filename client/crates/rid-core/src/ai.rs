@@ -173,7 +173,7 @@ fn nearby(rest: &str) -> bool {
     }
 }
 
-/// Asks about `facts` for one `feature` (program, startup, leftover), answered in `lang` (zh, pt, es, ru, fr or en):
+/// Asks about `facts` for one `feature` (program, startup, leftover), answered in `lang` (zh, pt, es, ru, fr, ja or en):
 /// a provider of the user's own when one is set up, the project's server otherwise.
 pub fn ask(server: &str, provider: Option<&Provider>, feature: &str, lang: &str, facts: Map<String, Value>) -> Result<Answer, String> {
     match provider.filter(|p| p.wanted()) {
@@ -474,6 +474,7 @@ fn language_name(lang: &str) -> String {
         "es" => "Spanish".into(),
         "ru" => "Russian".into(),
         "fr" => "French".into(),
+        "ja" => "Japanese".into(),
         "en" => "English".into(),
         other => other.to_string(),
     }
@@ -642,6 +643,7 @@ mod tests {
         // What is left to the provider is not mentioned.
         assert_eq!(sent.as_object().unwrap().keys().collect::<Vec<_>>(), ["messages", "model"]);
         assert_eq!(language_name("fr"), "French");
+        assert_eq!(language_name("ja"), "Japanese");
     }
 
     #[test]

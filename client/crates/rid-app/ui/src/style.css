@@ -31,6 +31,11 @@
   font-feature-settings: "cv01", "ss03";
 }
 
+/* Japanese and Chinese share characters but not their shapes: Japanese fonts come first here. */
+:root:lang(ja) {
+  font: calc(16px * var(--ui-text-scale, 1))/1.45 var(--ui-font, "Inter Variable"), Inter, "Segoe UI Variable Text", "Segoe UI", "Yu Gothic UI", Meiryo, "Microsoft YaHei UI", sans-serif;
+}
+
 :root[data-theme="dark"] {
   color-scheme: dark;
   --bg: #101113;

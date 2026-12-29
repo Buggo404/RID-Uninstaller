@@ -39,7 +39,7 @@
       "nsis": {
         "installMode": "perMachine",
         "installerHooks": "installer.nsh",
-        "languages": ["SimpChinese", "English", "PortugueseBR", "Spanish", "Russian", "French"]
+        "languages": ["SimpChinese", "English", "PortugueseBR", "Spanish", "Russian", "French", "Japanese"]
       }
     }
   },

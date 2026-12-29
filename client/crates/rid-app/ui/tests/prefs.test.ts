@@ -40,6 +40,7 @@ test("values of the wrong type or outside the choices fall back to the default",
   const p = migrate({ lang: "de", theme: 3, compact: "yes", quarantine: "1", downloadKeep: "0", downloadFolder: 5, ai: { enabled: "on" } });
   assert.equal(p.lang, "auto");
   assert.equal(migrate({ lang: "fr" }).lang, "fr");
+  assert.equal(migrate({ lang: "ja" }).lang, "ja");
   assert.equal(p.theme, "auto");
   assert.equal(migrate({ theme: "catppuccin-frappe" }).theme, "catppuccin-frappe");
   assert.equal(migrate({ theme: "unknown" }).theme, "auto");
