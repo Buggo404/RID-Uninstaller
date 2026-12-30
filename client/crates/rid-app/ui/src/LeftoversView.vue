@@ -224,7 +224,7 @@ onMounted(() => {
               {{ leftovers.scanning ? t("or.scanning") : t("or.rescan") }}
             </button>
             <button type="button" class="btn danger" :disabled="!checkedItems.length || removing || leftovers.scanning" @click="removeSelected">
-              {{ t("or.remove", checkedItems.length) }}
+              {{ `${t("or.remove")} (${checkedItems.length})` }}
             </button>
           </div>
           <p v-if="leftovers.scanned" class="note">{{ t("or.scanned", leftovers.scannedRoots, leftovers.durationMs) }}</p>
