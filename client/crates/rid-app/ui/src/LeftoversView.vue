@@ -217,21 +217,23 @@ onMounted(() => {
     </section>
 
     <aside class="panel" :class="{ closed: !prefs.details }" :inert="!prefs.details" aria-live="polite">
-      <div class="panel-inner">
-        <div class="orphan-actions">
-          <button type="button" class="btn" :disabled="leftovers.scanning || removing" @click="rescan">
-            {{ leftovers.scanning ? t("or.scanning") : t("or.rescan") }}
-          </button>
-          <button type="button" class="btn danger" :disabled="!checkedItems.length || removing || leftovers.scanning" @click="removeSelected">
-            {{ t("or.remove", checkedItems.length) }}
-          </button>
+      <div class="panel-inner orphan-panel">
+        <div class="orphan-card">
+          <div class="orphan-actions">
+            <button type="button" class="btn" :disabled="leftovers.scanning || removing" @click="rescan">
+              {{ leftovers.scanning ? t("or.scanning") : t("or.rescan") }}
+            </button>
+            <button type="button" class="btn danger" :disabled="!checkedItems.length || removing || leftovers.scanning" @click="removeSelected">
+              {{ t("or.remove", checkedItems.length) }}
+            </button>
+          </div>
+          <p v-if="leftovers.scanned" class="note">{{ t("or.scanned", leftovers.scannedRoots, leftovers.durationMs) }}</p>
+          <p v-if="leftovers.warnings.length" class="notice" :title="leftovers.warnings.join('\n')">
+            {{ t("status.warnings", leftovers.warnings.length) }}
+          </p>
         </div>
-        <p v-if="leftovers.scanned" class="note">{{ t("or.scanned", leftovers.scannedRoots, leftovers.durationMs) }}</p>
-        <p v-if="leftovers.warnings.length" class="notice" :title="leftovers.warnings.join('\n')">
-          {{ t("status.warnings", leftovers.warnings.length) }}
-        </p>
 
-        <template v-if="current">
+        <div v-if="current" class="orphan-card">
           <div class="panel-head">
             <h2>{{ current.label }}</h2>
           </div>
@@ -263,8 +265,8 @@ onMounted(() => {
           <p v-if="isRecent(current)" class="note">{{ t("or.recentWarning") }}</p>
           <button v-if="locationOf(current)" type="button" class="link" @click="openLocation(current)">{{ textOf(current) }}</button>
           <p v-else class="command">{{ textOf(current) }}</p>
-        </template>
-        <p v-else class="empty">{{ t("panel.none") }}</p>
+        </div>
+        <p v-else-if="rows.length" class="orphan-card empty">{{ t("or.previewHint") }}</p>
       </div>
     </aside>
 
