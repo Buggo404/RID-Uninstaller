@@ -14,6 +14,8 @@ if (ADMIN_TOKEN.length < 24) throw new Error("ADMIN_TOKEN must be set to at leas
 /** The AI settings as they are now; read per request so that a change in the web interface applies at once. */
 const aiConfig = async () => config(await setting("ai"));
 const COOKIE = "rid_admin";
+/** Between Chinese instructions the name alone is not enough: about one answer in six came in Chinese. */
+const JAPANESE = "日本語。\n\n必ず日本語で書いてください。中国語で書いてはいけません";
 /** Questions sent on to the model per 24 hours, over all clients: a ceiling on what abuse can cost. */
 const DAILY_LIMIT = Number(process.env.AI_DAILY_LIMIT) || 3000;
 
@@ -93,7 +95,7 @@ app.post<{ Body: { feature?: unknown; lang?: unknown; facts?: unknown } }>(
     if (!isFeature(feature) || !text) return reply.code(400).send({ error: "not a question this server answers" });
     const { upstream, prompts } = await aiConfig();
     if (!upstream) return reply.code(503).send({ error: "no model is configured on this server" });
-    const language = lang === "zh" ? "简体中文" : lang === "pt" ? "Português do Brasil" : lang === "es" ? "Español" : lang === "ru" ? "Русский" : lang === "fr" ? "Français" : lang === "ja" ? "日本語" : "English";
+    const language = lang === "zh" ? "简体中文" : lang === "pt" ? "Português do Brasil" : lang === "es" ? "Español" : lang === "ru" ? "Русский" : lang === "fr" ? "Français" : lang === "ja" ? JAPANESE : "English";
     // The same question about the same program is answered once: most people ask about the same programs.
     const key = createHash("sha256").update(JSON.stringify([feature, language, upstream.model, prompts[feature], text])).digest("hex");
     const known = await cachedAnswer(key);
