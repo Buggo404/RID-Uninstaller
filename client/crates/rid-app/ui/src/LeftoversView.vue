@@ -231,6 +231,7 @@ onMounted(() => {
           {{ t("status.warnings", leftovers.warnings.length) }}
         </p>
 
+        <hr v-if="rows.length" class="orphan-divider" />
         <template v-if="current">
           <div class="panel-head">
             <h2>{{ current.label }}</h2>
@@ -264,7 +265,7 @@ onMounted(() => {
           <button v-if="locationOf(current)" type="button" class="link" @click="openLocation(current)">{{ textOf(current) }}</button>
           <p v-else class="command">{{ textOf(current) }}</p>
         </template>
-        <p v-else class="empty">{{ t("panel.none") }}</p>
+        <p v-else-if="rows.length" class="empty">{{ t("or.previewHint") }}</p>
       </div>
     </aside>
 
