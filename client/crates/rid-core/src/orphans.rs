@@ -151,6 +151,8 @@ struct Index {
     product_tokens: HashSet<String>,
     publisher_names: HashSet<String>,
     publisher_tokens: HashSet<String>,
+    /// Whole names of installed and running programs, with and without their version.
+    program_names: HashSet<String>,
     /// Existing folders that belong to something alive; nothing at or below these is offered.
     owned: Vec<String>,
     msi_products: HashSet<String>,
@@ -256,6 +258,8 @@ impl Index {
         if compact.is_empty() || tokens.is_empty() {
             return;
         }
+        self.program_names.extend(names::name_keys(text));
+        self.program_names.insert(compact.clone());
         self.product_names.insert(compact);
         self.product_tokens.extend(tokens);
     }
@@ -288,6 +292,11 @@ impl Index {
 
     fn claims_publisher(&self, name: &str) -> bool {
         claim_matches(name, &self.publisher_names, &self.publisher_tokens)
+    }
+
+    /// Is a folder called `name` one program's own, rather than a company's that holds several?
+    fn is_program_folder(&self, name: &str) -> bool {
+        self.program_names.contains(&names::key(name))
     }
 
     fn claims(&self, name: &str) -> bool {
@@ -1094,7 +1103,9 @@ fn visit_folder(
         Some(parent) => format!("{parent}\\{name}"),
         None => name.clone(),
     };
-    if contains && depth == 0 {
+    // Only a company's folder is taken apart. One with a program's own name holds that program's data
+    // (sign-in, settings), whatever else of it runs from inside (#47).
+    if contains && depth == 0 && !index.is_program_folder(&name) {
         for child in child_dirs(&resolved, MAX_VENDOR_CHILDREN) {
             visit_folder(&child, Some(&label), depth + 1, roots, others, index, out);
         }
@@ -1744,6 +1755,31 @@ mod tests {
         assert_eq!(found.1.reason, Reason::FolderNoOwner);
         assert!(!found.1.certain, "a non-empty folder is never preselected");
         assert!(found.1.contains_executable);
+    }
+
+    /// #47: a helper program run from a program's data folder made every folder beside it, the
+    /// sign-in data among them, look like a leftover of its own.
+    #[test]
+    fn a_live_programs_data_folder_is_not_taken_apart_like_a_vendors() {
+        let s = Sandbox::new("orphans-live-data");
+        let roots = s.roots();
+        let installed_dir = s.dir(r"PF\Cherry Studio");
+        s.file(r"PF\Cherry Studio\Cherry Studio.exe");
+        // A part of it that is registered on its own and lives in the data folder, as a helper does.
+        let helper_dir = s.dir(r"Profile\Roaming\CherryStudio\bin");
+        s.file(r"Profile\Roaming\CherryStudio\bin\helper.exe");
+        let credentials = s.dir(r"Profile\Roaming\CherryStudio\Credentials");
+        s.file(r"Profile\Roaming\CherryStudio\Credentials\account.json");
+        let apps = [app_in("HKLM:64:cherry", "Cherry Studio 2.2.12", &installed_dir), app_in("HKLM:64:helper", "RidHelperThing", &helper_dir)];
+        let report = scan(&apps, &roots);
+        let data = s.0.join(r"Profile\Roaming\CherryStudio");
+        let offered: Vec<_> = report
+            .items
+            .iter()
+            .filter(|item| matches!(&item.target, Target::Dir { path } if Path::new(path).starts_with(&data)))
+            .map(|item| item.label.clone())
+            .collect();
+        assert!(credentials.is_dir() && offered.is_empty(), "{offered:?}");
     }
 
     #[test]
