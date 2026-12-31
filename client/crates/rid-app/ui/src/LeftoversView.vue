@@ -70,7 +70,24 @@ function toggle(o: Orphan) {
   else orphanChecked.add(o.id);
 }
 
-function toggleGroup(g: { items: Orphan[]; all: boolean }, checked: boolean) {
+/** The row ticked last; Shift-clicking another one gives everything between them the same tick. */
+let anchor: string | null = null;
+function tick(o: Orphan, e: MouseEvent) {
+  const list = rows.value;
+  const from = e.shiftKey ? list.findIndex((x) => x.id === anchor) : -1;
+  const to = list.indexOf(o);
+  const span = from < 0 ? [o] : list.slice(Math.min(from, to), Math.max(from, to) + 1);
+  toggleGroup({ items: span }, (e.target as HTMLInputElement).checked);
+  anchor = o.id;
+}
+
+/** Items listed in the same category and lying side by side, such as those of one Steam library. */
+function neighbours(o: Orphan) {
+  const parent = (x: Orphan) => textOf(x).slice(0, textOf(x).lastIndexOf("\\")).toLowerCase();
+  return rows.value.filter((x) => x.category === o.category && parent(x) === parent(o));
+}
+
+function toggleGroup(g: { items: Orphan[] }, checked: boolean) {
   for (const item of g.items) {
     if (checked) orphanChecked.add(item.id);
     else orphanChecked.delete(item.id);
@@ -101,6 +118,7 @@ function openLocation(o: Orphan) {
 function openContext(o: Orphan, e: MouseEvent) {
   selectedKey.value = o.id;
   showMenu(e, [
+    { label: t("or.selectFolder"), disabled: neighbours(o).length < 2, run: () => toggleGroup({ items: neighbours(o) }, true) },
     { label: t("or.copyPath"), run: () => navigator.clipboard.writeText(textOf(o)).catch(report) },
     { label: t("st.openLocation"), disabled: !locationOf(o), run: () => openLocation(o) },
   ]);
@@ -118,7 +136,8 @@ async function removeSelected() {
   const question = prefs.permanentDelete
     ? t("or.confirmRemovePermanent", items.length, kb)
     : t("or.confirmRemove", items.length, kb);
-  if (!(await confirmBox(question))) return;
+  const documents = items.filter((o) => o.documents).length;
+  if (!(await confirmBox(documents ? `${question}\n\n${t("or.confirmDocuments", documents)}` : question))) return;
   removing.value = true;
   try {
     const done = await api.removeOrphans(items.map((o) => o.target), prefs.permanentDelete);
@@ -176,9 +195,7 @@ onMounted(() => {
         <template v-else>
           <div v-for="g in groups" :key="g.category" class="orphan-group">
             <label class="check orphan-group-head">
-              <!-- Review-only groups are ticked item by item: one click must not take a whole category of guesses. -->
               <input
-                v-if="g.items.every((o) => o.certain)"
                 type="checkbox"
                 :checked="g.all"
                 :indeterminate="g.some && !g.all"
@@ -196,7 +213,7 @@ onMounted(() => {
               @contextmenu.prevent.stop="openContext(o, $event)"
             >
               <label class="orphan-check" @click.stop>
-                <input type="checkbox" :checked="orphanChecked.has(o.id)" :aria-label="`${o.label}: ${textOf(o)}`" @change="toggle(o)" />
+                <input type="checkbox" :checked="orphanChecked.has(o.id)" :aria-label="`${o.label}: ${textOf(o)}`" @click="tick(o, $event)" />
               </label>
               <div class="orphan-main">
                 <div class="orphan-title">

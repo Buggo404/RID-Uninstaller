@@ -123,6 +123,16 @@ The project server forwards questions to its configured AI provider and caches a
 
 RID has no user analytics or telemetry. The server keeps access logs. You can [host it yourself](#server) and set `RID_SERVER` when building the client.
 
+To keep RID from contacting its server at all, turn on **Preferences → Offline mode**. Cleanup rules, RID's update checks and the project's AI answers are then off; your own AI service and package managers are not affected.
+
+## Code signing policy
+
+Releases are not Authenticode-signed yet; this section describes how signing will work once a certificate is in place.
+
+- **What gets signed:** only binaries built by [GitHub Actions](https://github.com/Buggo404/RID-Uninstaller/actions) from this repository.
+- **Committer, reviewer and release approver:** [@Buggo404](https://github.com/Buggo404). Contributions from others are reviewed before they are merged.
+- **Privacy:** what RID sends over the network, and when, is listed under [Permissions and privacy](#permissions-and-privacy).
+
 ## How RID compares
 
 | | RID | Geek Uninstaller | Revo Uninstaller | Bulk Crap Uninstaller |
@@ -330,6 +340,8 @@ RID 的窗口以普通权限运行。清理受保护的位置、修改计算机�
 项目服务器会将问题转发给配置的 AI 服务商，并缓存回答。在**首选项 → AI 服务**中配置自己的服务后，问题改为直接发给该服务：填写接口地址和密钥，获取模型列表，选择模型并测试即可。上下文长度、最大输出、温度、推理强度等选项在**高级设置**中。API 密钥保存在 Windows 凭据管理器中，只会发给保存时对应的地址。
 
 RID 不做用户行为统计，不收集遥测数据。服务器保留访问日志。你也可以[自行部署服务端](#服务端)，在构建客户端时指定 `RID_SERVER`。
+
+如果不希望 RID 联系其服务器，可以开启**首选项 → 离线模式**。开启后不再查询清理规则、不检查 RID 更新、不使用项目的 AI；自定义 AI 服务和各包管理器不受影响。
 
 ### 和同类工具的区别
 

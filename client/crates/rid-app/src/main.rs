@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use webview2_com::Microsoft::Web::WebView2::Win32::{COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, ICoreWebView2_19};
+use windows_core::Interface;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -460,6 +462,10 @@ fn updater(app: &tauri::AppHandle) -> CmdResult<tauri_plugin_updater::Updater> {
 /// The newer release the server offers, if any.
 #[tauri::command]
 async fn check_update(app: tauri::AppHandle) -> CmdResult<Option<Release>> {
+    if rid_core::offline() {
+        *app.state::<AppState>().own_update.offer.lock().map_err(err)? = None;
+        return Ok(None);
+    }
     let found = updater(&app)?.check().await.map_err(err)?;
     let state = app.state::<AppState>();
     let own = &state.own_update;
@@ -645,6 +651,11 @@ fn save_prefs(prefs: Value) -> CmdResult {
 
 #[tauri::command]
 fn save_text_file(path: String, contents: String) -> CmdResult {
+    // Only the exported program list is written this way; no other kind of file can be made through it.
+    let html = std::path::Path::new(&path).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
+    if !html {
+        return Err("the list can only be saved as an .html file".into());
+    }
     fs::write(path, contents).map_err(err)
 }
 
@@ -1543,6 +1554,24 @@ fn follow_new_name() {
     links::repoint(&dirs, &old, &exe);
 }
 
+/// A minimized window shows nothing, so WebView2 is asked to give memory back until it is shown again.
+/// Scripts keep running: work in progress goes on reporting.
+fn rest_while_minimized(window: &tauri::Window) {
+    static RESTING: AtomicBool = AtomicBool::new(false);
+    let minimized = window.is_minimized().unwrap_or(false);
+    if RESTING.swap(minimized, Ordering::Relaxed) == minimized {
+        return;
+    }
+    let Some(webview) = window.app_handle().get_webview_window(window.label()) else { return };
+    let _ = webview.with_webview(move |webview| {
+        let level = if minimized { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL };
+        // An older runtime has no such setting; it then simply keeps what it holds.
+        if let Ok(core) = unsafe { webview.controller().CoreWebView2() }.and_then(|core| core.cast::<ICoreWebView2_19>()) {
+            let _ = unsafe { core.SetMemoryUsageTargetLevel(level) };
+        }
+    });
+}
+
 fn main() {
     // The elevated helper: no window, no single-instance hand-over; it only serves the window that started it.
     let args: Vec<String> = std::env::args().collect();
@@ -1554,6 +1583,10 @@ fn main() {
         std::process::exit(selfupdate::serve(&args[2..]));
     }
     if selfupdate::must_give_way() {
+        return;
+    }
+    if tauri::webview_version().is_err() {
+        rid_core::webview::tell_missing(read_prefs().get("lang").and_then(Value::as_str).unwrap_or_default());
         return;
     }
     if rid_core::paths::is_portable() {
@@ -1598,6 +1631,7 @@ fn main() {
         .on_window_event(|window, event| {
             if matches!(event, tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. }) {
                 fit_smallest(window);
+                rest_while_minimized(window);
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let state = window.state::<AppState>();

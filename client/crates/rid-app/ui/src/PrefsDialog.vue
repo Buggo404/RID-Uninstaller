@@ -258,9 +258,14 @@ onUnmounted(() => returnFocus?.isConnected && returnFocus.focus());
           </section>
           <section class="pref-group">
             <h4>{{ t("prefs.groupRid") }}</h4>
-            <PrefRow :label="t('prefs.checkRid')" for="pref-rid"><input id="pref-rid" v-model="prefs.checkUpdates" class="switch" type="checkbox" role="switch" /></PrefRow>
+            <PrefRow :label="t('prefs.offline')" :desc="t('prefs.offlineDesc')" for="pref-offline">
+              <input id="pref-offline" v-model="prefs.offline" class="switch" type="checkbox" role="switch" />
+            </PrefRow>
+            <PrefRow :label="t('prefs.checkRid')" for="pref-rid">
+              <input id="pref-rid" v-model="prefs.checkUpdates" class="switch" type="checkbox" role="switch" :disabled="prefs.offline" />
+            </PrefRow>
             <PrefRow :label="t('prefs.autoUpdate')" for="pref-auto">
-              <input id="pref-auto" v-model="prefs.autoUpdate" class="switch" type="checkbox" role="switch" :disabled="!prefs.checkUpdates" />
+              <input id="pref-auto" v-model="prefs.autoUpdate" class="switch" type="checkbox" role="switch" :disabled="prefs.offline || !prefs.checkUpdates" />
             </PrefRow>
           </section>
         </template>

@@ -19,8 +19,11 @@ const JAPANESE = "日本語。\n\n必ず日本語で書いてください。中�
 /** Questions sent on to the model per 24 hours, over all clients: a ceiling on what abuse can cost. */
 const DAILY_LIMIT = Number(process.env.AI_DAILY_LIMIT) || 3000;
 
-// trustProxy: rate limits count the real client address when running behind a reverse proxy.
-const app = Fastify({ logger: true, trustProxy: true, bodyLimit: 256 * 1024 });
+// trustProxy: behind a reverse proxy, rate limits count the client address it forwards. Only proxies named here
+// are believed, or anyone who reaches the server could invent an address per request. The default covers a proxy
+// on this machine or a private network, which is how Docker sees one on its host.
+const TRUSTED = process.env.TRUST_PROXY || "loopback, linklocal, uniquelocal";
+const app = Fastify({ logger: true, trustProxy: TRUSTED, bodyLimit: 256 * 1024 });
 await app.register(rateLimit, { max: 120, timeWindow: "1 minute" });
 
 app.addHook("onRequest", async (request, reply) => {
