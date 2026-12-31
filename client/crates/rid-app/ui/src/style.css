@@ -1001,6 +1001,15 @@ mark {
   margin-top: 10px;
 }
 
+/* Scrolling to a row by keyboard stops below the header that stays on top. */
+.orphan-row {
+  scroll-margin-top: 34px;
+}
+
+.list tbody tr {
+  scroll-margin-top: 33px;
+}
+
 .orphan-group-head {
   position: sticky;
   top: 0;
