@@ -223,7 +223,7 @@ onMounted(() => {
             {{ leftovers.scanning ? t("or.scanning") : t("or.rescan") }}
           </button>
           <button type="button" class="btn danger" :disabled="!checkedItems.length || removing || leftovers.scanning" @click="removeSelected">
-            {{ t("or.remove", checkedItems.length) }}
+            {{ `${t("or.remove")} (${checkedItems.length})` }}
           </button>
         </div>
         <p v-if="leftovers.scanned" class="note">{{ t("or.scanned", leftovers.scannedRoots, leftovers.durationMs) }}</p>
@@ -231,6 +231,7 @@ onMounted(() => {
           {{ t("status.warnings", leftovers.warnings.length) }}
         </p>
 
+        <hr v-if="rows.length" class="orphan-divider" />
         <template v-if="current">
           <div class="panel-head">
             <h2>{{ current.label }}</h2>
@@ -264,7 +265,7 @@ onMounted(() => {
           <button v-if="locationOf(current)" type="button" class="link" @click="openLocation(current)">{{ textOf(current) }}</button>
           <p v-else class="command">{{ textOf(current) }}</p>
         </template>
-        <p v-else class="empty">{{ t("panel.none") }}</p>
+        <p v-else-if="rows.length" class="empty">{{ t("or.previewHint") }}</p>
       </div>
     </aside>
 

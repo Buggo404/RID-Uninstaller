@@ -1107,6 +1107,21 @@ mark {
   gap: 6px;
 }
 
+.orphan-actions .btn {
+  flex: auto;
+  min-height: 28px;
+  height: auto;
+  padding: 3px 8px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.orphan-divider {
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--border-strong);
+}
+
 .orphan-empty .progress {
   width: min(240px, 80%);
   margin: 16px auto 0;
