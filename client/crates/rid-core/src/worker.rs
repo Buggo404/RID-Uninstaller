@@ -247,7 +247,8 @@ impl Executor {
             }
             Job::WingetProxy { allowed } => to_value(proxy::allow_winget(allowed)?),
             Job::Upgrade { update, via } => {
-                if !upgrade_needs_admin(&update) {
+                // The helper reads the installed programs itself rather than taking the window's word.
+                if !upgrade_needs_admin(&update, &programs_for_upgrades()) {
                     return Err("this package is not updated with administrator rights".into());
                 }
                 to_value(upgrade::run(&update, &proxy::Route::through(via.as_ref())?, cancel, &mut |output| emit(serde_json::to_value(output).unwrap_or(Value::Null)))?)
@@ -290,11 +291,46 @@ pub fn startup_add_needs_admin(to: startup::AddTo) -> bool {
     matches!(to, HklmRun | FolderCommon | Task | TaskElevated)
 }
 
-pub fn upgrade_needs_admin(update: &updates::Update) -> bool {
+pub fn upgrade_needs_admin(update: &updates::Update, programs: &[App]) -> bool {
     match update.source {
+        // WinGet's silent removal of the old version fails without the rights (#45).
+        inventory::Source::Winget => machine_wide_msi(programs, update),
         inventory::Source::Chocolatey => true,
         inventory::Source::Scoop => update.id.split_once(':').is_some_and(|(_, package)| updates::scoop_is_global(package)),
         _ => false,
+    }
+}
+
+/// The installed programs `upgrade_needs_admin` looks through: read once for a whole batch.
+pub fn programs_for_upgrades() -> Vec<App> {
+    inventory::registry_apps().0
+}
+
+/// Whether `update` is for a Windows Installer package of the whole machine. Such a package cannot
+/// ask for the rights itself when run silently; setup programs of other kinds do ask.
+fn machine_wide_msi(apps: &[App], update: &updates::Update) -> bool {
+    updates::Programs::new(apps).of(update).is_some_and(|app| app.is_msi && app.id.starts_with("HKLM:"))
+}
+
+#[cfg(test)]
+mod upgrade_tests {
+    use super::*;
+
+    #[test]
+    fn only_machine_wide_installer_packages_are_updated_with_administrator_rights() {
+        let app = |id: &str, is_msi| App { id: id.into(), name: "Pandoc 3.14".into(), version: "3.14".into(), is_msi, ..App::default() };
+        let update = updates::Update {
+            id: "WINGET:JohnMacFarlane.Pandoc".into(),
+            source: inventory::Source::Winget,
+            name: "Pandoc 3.14".into(),
+            installed: "3.14".into(),
+            available: "3.15".into(),
+            per_user: false,
+        };
+        assert!(machine_wide_msi(&[app("HKLM:64:{1}", true)], &update));
+        assert!(!machine_wide_msi(&[app("HKCU:64:{1}", true)], &update));
+        assert!(!machine_wide_msi(&[app("HKLM:64:Pandoc", false)], &update));
+        assert!(!machine_wide_msi(&[], &update));
     }
 }
 
