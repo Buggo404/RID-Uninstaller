@@ -3125,7 +3125,7 @@ dependencies = [
 
 [[package]]
 name = "rid-app"
-version = "0.3.10"
+version = "0.3.11"
 dependencies = [
  "rid-core",
  "serde",
@@ -3139,7 +3139,7 @@ dependencies = [
 
 [[package]]
 name = "rid-cli"
-version = "0.3.10"
+version = "0.3.11"
 dependencies = [
  "rid-core",
  "serde",
@@ -3149,7 +3149,7 @@ dependencies = [
 
 [[package]]
 name = "rid-core"
-version = "0.3.10"
+version = "0.3.11"
 dependencies = [
  "imagesize",
  "png",
