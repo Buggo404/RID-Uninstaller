@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { open } from "@tauri-apps/plugin-dialog";
-import { computed, ref } from "vue";
+import { computed, ref, nextTick } from "vue";
 import { report } from "./actions";
 import { type Unlisted, api, appIcon, formatSize } from "./api";
 import { t } from "./i18n";
@@ -65,6 +65,8 @@ function onKey(e: KeyboardEvent) {
   e.preventDefault();
   const at = list.findIndex((f) => f.app.id === selectedId.value);
   selectedId.value = list[at < 0 ? 0 : Math.max(0, Math.min(list.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)))].app.id;
+  const listEl = e.currentTarget as HTMLElement;
+  nextTick(() => listEl.querySelector(".orphan-row.active")?.scrollIntoView({ block: "nearest" }));
 }
 </script>
 

@@ -122,6 +122,7 @@ function onKey(e: KeyboardEvent) {
     e.preventDefault();
     const to = Math.max(0, Math.min(rows.value.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)));
     if (rows.value[to]) selectedKey.value = keyOf(rows.value[to]);
+    nextTick(() => listEl.value?.querySelector('tr[aria-selected="true"]')?.scrollIntoView({ block: "nearest" }));
   } else if (i && e.key === "Delete" && e.shiftKey && i.source !== "store_app") {
     e.preventDefault();
     remove(i);

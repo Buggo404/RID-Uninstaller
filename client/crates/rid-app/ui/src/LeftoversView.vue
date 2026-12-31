@@ -118,7 +118,7 @@ function openLocation(o: Orphan) {
 function openContext(o: Orphan, e: MouseEvent) {
   selectedKey.value = o.id;
   showMenu(e, [
-    { label: t("or.selectFolder"), disabled: neighbours(o).length < 2, run: () => toggleGroup({ items: neighbours(o) }, true) },
+    { label: t("or.selectFolder"), disabled: o.category === "folder" || neighbours(o).length < 2, run: () => toggleGroup({ items: neighbours(o) }, true) },
     { label: t("or.copyPath"), run: () => navigator.clipboard.writeText(textOf(o)).catch(report) },
     { label: t("st.openLocation"), disabled: !locationOf(o), run: () => openLocation(o) },
   ]);
@@ -169,6 +169,7 @@ function onKey(e: KeyboardEvent) {
     e.preventDefault();
     const to = at < 0 ? 0 : Math.max(0, Math.min(list.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)));
     selectedKey.value = list[to].id;
+    nextTick(() => listEl.value?.querySelector(".orphan-row.active")?.scrollIntoView({ block: "nearest" }));
   } else if (e.key === " " && at >= 0 && !(e.target instanceof HTMLInputElement)) {
     e.preventDefault();
     toggle(list[at]);
@@ -195,7 +196,9 @@ onMounted(() => {
         <template v-else>
           <div v-for="g in groups" :key="g.category" class="orphan-group">
             <label class="check orphan-group-head">
+              <!-- Folders are guesses that can hold a program's data: no one click takes them all (#47). -->
               <input
+                v-if="g.category !== 'folder'"
                 type="checkbox"
                 :checked="g.all"
                 :indeterminate="g.some && !g.all"
