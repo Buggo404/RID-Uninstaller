@@ -443,6 +443,7 @@ export type AiDraft = Prefs["ai"] & { apiKey: string };
 
 /** Backend messages that the window puts in the user's language. */
 const knownMessages: [string, MsgKey][] = [
+  ["offline mode: the RID server is not contacted", "err.offline"],
   ["Administrator rights were not granted.", "err.declined"],
   ["needs administrator rights", "err.needsAdmin"],
   ["this program has no uninstaller", "err.noUninstaller"],

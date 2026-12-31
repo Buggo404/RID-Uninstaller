@@ -22,6 +22,8 @@ export const defaults = {
   mark32: true,
   confirmUninstall: true,
   quietUninstall: false,
+  /** Nothing goes to the RID server: no cleanup rules, no RID updates, no answers from the project's AI. */
+  offline: false,
   /** RID itself: look for a newer version at start. */
   checkUpdates: true,
   /** A newer version found at start is installed without asking. */

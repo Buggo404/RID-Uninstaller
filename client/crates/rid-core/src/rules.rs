@@ -118,7 +118,7 @@ fn ask(server: &str, key: &str, have: u32) -> Result<Option<Answer>, String> {
 pub fn fetch(server: &str, app: &App) -> Vec<Rule> {
     let Some(key) = key_of(app) else { return Vec::new() };
     let cached = load(&key).unwrap_or_default();
-    if !allowed_server(server) || now().saturating_sub(cached.checked) < FRESH_SECS {
+    if crate::offline() || !allowed_server(server) || now().saturating_sub(cached.checked) < FRESH_SECS {
         return cached.rules;
     }
     let updated = match ask(server, &key, cached.revision) {

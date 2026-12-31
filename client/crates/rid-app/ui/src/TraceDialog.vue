@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
-import { nextTick, onMounted, ref } from "vue";
+import { computed, nextTick, onMounted, ref } from "vue";
 import { report } from "./actions";
 import { type App, type InstallerInfo, type TraceEvent, type TraceResult, api, localMessage, targetText } from "./api";
 import { type MsgKey, t } from "./i18n";
@@ -39,11 +39,18 @@ async function browse() {
   if (typeof picked === "string") await use(picked);
 }
 
-/** Fills in the silent arguments of a recognised setup file; they stay editable. */
+const silentArgs = computed(() => hint.value?.silent_install.join(" ") ?? "");
+/** Off unless asked for: a silent setup shows no wizard, so nobody can choose where it installs. */
+const silent = computed({
+  get: () => !!silentArgs.value && args.value.trim() === silentArgs.value,
+  set: (on) => (args.value = on ? silentArgs.value : ""),
+});
+
 async function use(file: string) {
+  // Silent arguments chosen for the previous file do not carry over to another kind of setup.
+  if (silent.value) args.value = "";
   path.value = file;
   hint.value = await api.installerHint(file).catch(() => null);
-  if (!args.value.trim() && hint.value?.silent_install.length) args.value = hint.value.silent_install.join(" ");
 }
 
 function line(e: TraceEvent): string {
@@ -123,6 +130,7 @@ onMounted(() => {
           <label for="tr-args">{{ t("tr.args") }}</label>
           <input id="tr-args" v-model="args" class="input" type="text" spellcheck="false" />
           <p v-if="hint && hint.kind !== 'unknown'" class="note">{{ t("tr.detected", t(`inst.${hint.kind}` as MsgKey)) }}</p>
+          <label v-if="silentArgs" class="check"><input v-model="silent" type="checkbox" /> {{ t("tr.silent") }}</label>
         </div>
         <div class="dialog-buttons">
           <span class="note">{{ t("tr.hint") }}</span>

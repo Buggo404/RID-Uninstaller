@@ -183,6 +183,7 @@ pub fn ask(server: &str, provider: Option<&Provider>, feature: &str, lang: &str,
             Some(problem) => Err(problem.into()),
             None => ask_provider(p, feature, lang, facts),
         },
+        None if crate::offline() => Err("offline mode: the RID server is not contacted".into()),
         None => ask_server(server, feature, lang, facts),
     }
 }

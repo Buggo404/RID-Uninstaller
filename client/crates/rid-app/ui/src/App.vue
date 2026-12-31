@@ -229,6 +229,7 @@ const menus = computed<{ label: string; items: MenuItem[] }[]>(() => [
 const version = ref("");
 /** `manual`: the user asked, so every outcome is reported; the check at start stays silent unless there is news. */
 async function checkUpdate(manual: boolean) {
+  if (prefs.offline) return void (manual && notify(t("upd.offline")));
   try {
     await checkOwnUpdate();
   } catch (e) {
