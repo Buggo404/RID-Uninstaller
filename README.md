@@ -49,7 +49,7 @@ Portable 0.2.1 and earlier cannot do this yet: exit RID and extract the new arch
 
 In the portable edition, `data` holds your settings and the records of what you removed without administrator rights. Records of administrator work are kept in `ProgramData`, and quarantined files stay on their original drives, so copying `data` alone is not a backup.
 
-**Windows code signing:** Neither edition is Authenticode-signed yet. SmartScreen may show “Unknown publisher”. Compare the SHA-256 hash of your download with `SHA256SUMS.txt` in the same release, or [build from source](#build-from-source).
+**Windows code signing:** Neither edition is Authenticode-signed yet. SmartScreen may show “Unknown publisher”. Compare the SHA-256 hash of your download with `SHA256SUMS.txt` in the same release, or [build from source](#build-from-source). Signing through the SignPath Foundation is planned, see the [Code signing policy](#code-signing-policy).
 
 [GitHub Actions](https://github.com/Buggo404/RID-Uninstaller/actions) builds both editions. Separately, RID's in-app updater verifies the signature of the installer or portable archive against a built-in public key.
 
@@ -127,11 +127,12 @@ To keep RID from contacting its server at all, turn on **Preferences → Offline
 
 ## Code signing policy
 
-Releases are not Authenticode-signed yet; this section describes how signing will work once a certificate is in place.
+Releases are not Authenticode-signed yet. RID intends to use the [SignPath Foundation](https://signpath.org/) for this; once the project is accepted: free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
 
 - **What gets signed:** only binaries built by [GitHub Actions](https://github.com/Buggo404/RID-Uninstaller/actions) from this repository.
-- **Committer, reviewer and release approver:** [@Buggo404](https://github.com/Buggo404). Contributions from others are reviewed before they are merged.
-- **Privacy:** what RID sends over the network, and when, is listed under [Permissions and privacy](#permissions-and-privacy).
+- **Committers and reviewers:** [@Buggo404](https://github.com/Buggo404). Contributions from others are reviewed before they are merged.
+- **Approvers:** [@Buggo404](https://github.com/Buggo404). Every release is approved by hand before it is signed.
+- **Privacy policy:** what RID sends over the network, and when, is listed under [Permissions and privacy](#permissions-and-privacy).
 
 ## How RID compares
 
