@@ -884,9 +884,9 @@ fn update_lanes() -> usize {
 
 /// Which updates may not run beside each other. WinGet waits for Windows Installer by itself; the others share
 /// a folder or a lock per tool, and administrator work goes through one helper.
-fn alone_with(update: &updates::Update) -> Option<&'static str> {
+fn alone_with(update: &updates::Update, programs: &[App]) -> Option<&'static str> {
     use inventory::Source;
-    if worker::upgrade_needs_admin(update) {
+    if worker::upgrade_needs_admin(update, programs) {
         return Some("administrator");
     }
     Some(match update.source {
@@ -976,12 +976,13 @@ fn upgrade_run(app: tauri::AppHandle, state: State, ids: Vec<String>, retry: boo
         again = Some(found);
     }
     let declined = AtomicBool::new(false);
+    let programs = worker::programs_for_upgrades();
     let work = |id: &str| {
         let mut result = UpgradeResult::new(id);
         if state.cancel.load(Ordering::Relaxed) || state.stop_after.load(Ordering::Relaxed) {
             result.state = UpgradeState::NotRun;
         } else if let Some(update) = offered.get(id) {
-            let needs_admin = worker::upgrade_needs_admin(update) && !elevation::is_elevated();
+            let needs_admin = worker::upgrade_needs_admin(update, &programs) && !elevation::is_elevated();
             if needs_admin && declined.load(Ordering::Relaxed) {
                 // Asked once and refused; asking again for every package would not be an answer.
                 result.state = UpgradeState::NotRun;
@@ -1017,7 +1018,7 @@ fn upgrade_run(app: tauri::AppHandle, state: State, ids: Vec<String>, retry: boo
         }
         tell(UpgradeEvent::End(result));
     };
-    in_lanes(ids, update_lanes(), |id| offered.get(id).and_then(alone_with), work);
+    in_lanes(ids, update_lanes(), |id| offered.get(id).and_then(|u| alone_with(u, &programs)), work);
     // The installed versions have changed: read them again for the next list.
     inventory::warm_up();
     Ok(())

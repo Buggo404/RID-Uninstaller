@@ -2,9 +2,7 @@
 
 use std::fs;
 use std::io;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::OnceLock;
 
 /// Preferences. A file named `portable` next to the executable keeps everything beside it
@@ -31,30 +29,222 @@ pub fn is_portable() -> bool {
 /// `contents` also takes over everything already inside, for folders that hold only Rid's
 /// own records. It must stay off for the quarantine, whose files are the user's and have to
 /// come back from it with the owner and permissions they went in with.
+///
+/// This talks to Windows itself. `icacls` reported success when it had failed on a file, and on
+/// some machines did not run at all (#43).
 pub fn lock_down(dir: &Path, contents: bool) -> io::Result<()> {
-    let icacls = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into())).join("System32").join("icacls.exe");
-    let run = |target: &std::ffi::OsStr, args: &[&str]| -> io::Result<()> {
-        let out = Command::new(&icacls).arg(target).args(args).creation_flags(0x0800_0000).output()?;
-        if out.status.success() {
-            return Ok(());
-        }
-        Err(io::Error::other(format!(
-            "could not restrict access to {} (administrator rights are required): {}",
-            dir.display(),
-            String::from_utf8_lossy(&out.stdout).trim()
-        )))
+    let failed = |at: &Path, e: io::Error| {
+        io::Error::new(e.kind(), format!("could not restrict access to {} (administrator rights are required): {}: {e}", dir.display(), at.display()))
     };
-    // Well-known SIDs, so this works on every display language: Administrators, SYSTEM, Users.
-    run(dir.as_os_str(), &["/setowner", "*S-1-5-32-544", "/C", "/Q"])?;
-    run(dir.as_os_str(), &["/inheritance:r", "/grant:r", "*S-1-5-32-544:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-545:(OI)(CI)RX", "/C", "/Q"])?;
-    if contents && fs::read_dir(dir)?.next().is_some() {
+    // A link planted under this name would send the records, and these permissions, somewhere else.
+    if fs::symlink_metadata(dir).map_err(|e| failed(dir, e))?.file_type().is_symlink() {
+        return Err(failed(dir, io::Error::other("it is a link to another place")));
+    }
+    // FAT and exFAT drives keep no permissions; there is nothing to restrict there.
+    if !acl::keeps_permissions(dir) {
+        return Ok(());
+    }
+    acl::enable_privileges();
+    // Well-known SIDs: Administrators own it and, like SYSTEM, may do anything; Users may read.
+    acl::Descriptor::new("O:BAD:(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1200a9;;;BU)")
+        .and_then(|own| own.apply(dir, false))
+        .map_err(|e| failed(dir, e))?;
+    if contents {
         // Whatever is inside (possibly planted before Rid first ran) becomes administrator-owned
         // and takes its permissions from the folder alone.
-        let inside = dir.join("*");
-        run(inside.as_os_str(), &["/setowner", "*S-1-5-32-544", "/T", "/C", "/Q"])?;
-        run(inside.as_os_str(), &["/reset", "/T", "/C", "/Q"])?;
+        let inherited = acl::Descriptor::new("O:BAD:").map_err(|e| failed(dir, e))?;
+        take_over(dir, &inherited).map_err(|(at, e)| failed(&at, e))?;
     }
     Ok(())
+}
+
+/// Applies `inherited` to everything below `dir`. Links are removed, never followed: Rid makes none
+/// in its records, and following one would change the permissions of whatever it points at.
+fn take_over(dir: &Path, inherited: &acl::Descriptor) -> Result<(), (PathBuf, io::Error)> {
+    // Another Rid may be writing here; what disappears meanwhile needs nothing done.
+    let gone = |at: &Path, e: io::Error| if e.kind() == io::ErrorKind::NotFound { Ok(()) } else { Err((at.to_path_buf(), e)) };
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => return gone(dir, e),
+    };
+    for entry in entries {
+        let path = entry.map_err(|e| (dir.to_path_buf(), e))?.path();
+        let kind = match fs::symlink_metadata(&path) {
+            Ok(found) => found.file_type(),
+            Err(e) => {
+                gone(&path, e)?;
+                continue;
+            }
+        };
+        if kind.is_symlink() {
+            fs::remove_dir(&path).or_else(|_| fs::remove_file(&path)).or_else(|e| gone(&path, e))?;
+            continue;
+        }
+        if let Err(e) = inherited.apply(&path, true) {
+            gone(&path, e)?;
+        } else if kind.is_dir() {
+            take_over(&path, inherited)?;
+        }
+    }
+    Ok(())
+}
+
+mod acl {
+    use std::io;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::Path;
+
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
+    use windows::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
+    };
+    use windows::Win32::Security::{
+        ACL, AdjustTokenPrivileges, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, LUID_AND_ATTRIBUTES,
+        LookupPrivilegeValueW, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_PRIVILEGE_ENABLED,
+        TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, UNPROTECTED_DACL_SECURITY_INFORMATION,
+    };
+    use windows::Win32::Storage::FileSystem::{GetVolumeInformationW, GetVolumePathNameW};
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    use windows::core::{BOOL, HSTRING, PCWSTR, w};
+
+    /// `path` as a terminated string that may be longer than 260 characters.
+    fn long(path: &Path) -> Vec<u16> {
+        let full = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let plain = full.as_os_str().to_string_lossy().starts_with(r"\\");
+        let prefix = if plain { "" } else { r"\\?\" };
+        prefix.encode_utf16().chain(full.as_os_str().encode_wide()).chain([0]).collect()
+    }
+
+    /// Whether the drive of `path` keeps permissions at all. Assumed so when it cannot be asked.
+    pub fn keeps_permissions(path: &Path) -> bool {
+        const FILE_PERSISTENT_ACLS: u32 = 0x8;
+        let mut root = [0u16; 261];
+        let mut flags = 0u32;
+        // SAFETY: the path is terminated and both outputs are buffers of the sizes the calls take.
+        let asked = unsafe {
+            GetVolumePathNameW(&HSTRING::from(path), &mut root)
+                .and_then(|()| GetVolumeInformationW(PCWSTR(root.as_ptr()), None, None, None, Some(&mut flags), None))
+        };
+        asked.is_err() || flags & FILE_PERSISTENT_ACLS != 0
+    }
+
+    /// Lets an elevated process take over what it was given no rights to. Without elevation this
+    /// does nothing, and setting the permissions then fails with the reason.
+    pub fn enable_privileges() {
+        let mut token = HANDLE::default();
+        // SAFETY: the token handle is opened here, used with a structure holding one privilege, and closed.
+        unsafe {
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token).is_err() {
+                return;
+            }
+            for name in [w!("SeTakeOwnershipPrivilege"), w!("SeRestorePrivilege")] {
+                let mut one = TOKEN_PRIVILEGES { PrivilegeCount: 1, Privileges: [LUID_AND_ATTRIBUTES { Attributes: SE_PRIVILEGE_ENABLED, ..Default::default() }] };
+                if LookupPrivilegeValueW(None, name, &mut one.Privileges[0].Luid).is_ok() {
+                    let _ = AdjustTokenPrivileges(token, false, Some(&one), 0, None, None);
+                }
+            }
+            let _ = CloseHandle(token);
+        }
+    }
+
+    /// An owner and a list of permissions, parsed from their text form (SDDL).
+    pub struct Descriptor(PSECURITY_DESCRIPTOR);
+
+    impl Descriptor {
+        pub fn new(sddl: &str) -> io::Result<Descriptor> {
+            let mut parsed = PSECURITY_DESCRIPTOR::default();
+            // SAFETY: the text is terminated; the result is freed when the value is dropped.
+            unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(&HSTRING::from(sddl), SDDL_REVISION_1, &mut parsed, None) }
+                .map_err(io::Error::other)?;
+            Ok(Descriptor(parsed))
+        }
+
+        /// Sets the owner and permissions of `path`. `inherit`: what the folders above grant applies
+        /// besides what is listed; otherwise only the list does.
+        pub fn apply(&self, path: &Path, inherit: bool) -> io::Result<()> {
+            let (mut owner, mut list): (PSID, *mut ACL) = (PSID::default(), std::ptr::null_mut());
+            let (mut present, mut defaulted) = (BOOL::default(), BOOL::default());
+            // SAFETY: owner and list point into the descriptor, which lives as long as `self`.
+            unsafe {
+                GetSecurityDescriptorOwner(self.0, &mut owner, &mut defaulted).map_err(io::Error::other)?;
+                GetSecurityDescriptorDacl(self.0, &mut present, &mut list, &mut defaulted).map_err(io::Error::other)?;
+            }
+            // Text without "D:" has no list at all, which Windows would read as "everyone may do anything".
+            let mut empty = ACL { AclRevision: 2, AclSize: size_of::<ACL>() as u16, ..Default::default() };
+            if !present.as_bool() || list.is_null() {
+                list = &mut empty;
+            }
+            let protection = if inherit { UNPROTECTED_DACL_SECURITY_INFORMATION } else { PROTECTED_DACL_SECURITY_INFORMATION };
+            let name = long(path);
+            // SAFETY: the name is terminated, and owner and list are valid for the duration of the call.
+            let result = unsafe {
+                SetNamedSecurityInfoW(
+                    PCWSTR(name.as_ptr()),
+                    SE_FILE_OBJECT,
+                    OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | protection,
+                    Some(owner),
+                    None,
+                    Some(list),
+                    None,
+                )
+            };
+            if result.0 == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(result.0 as i32)) }
+        }
+    }
+
+    impl Drop for Descriptor {
+        fn drop(&mut self) {
+            // SAFETY: allocated by the conversion above with LocalAlloc.
+            unsafe { LocalFree(Some(HLOCAL(self.0.0))) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod lock_down_tests {
+    use super::*;
+    use std::process::Command;
+
+    fn icacls(args: &[&std::ffi::OsStr]) -> String {
+        let out = Command::new(crate::ops::system32("icacls.exe")).args(args).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    /// Setting an owner needs an administrator, as the real callers are; skipped otherwise.
+    #[test]
+    fn takes_over_what_was_planted_and_follows_no_link() {
+        if !crate::elevation::is_elevated() {
+            return;
+        }
+        let base = std::env::temp_dir().join(format!("rid-lock-{}", std::process::id()));
+        let (store, outside) = (base.join("store"), base.join("outside"));
+        fs::create_dir_all(store.join("rules")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let planted = store.join("rules").join("planted.json");
+        let deep = store.join("rules").join(format!("{}.json", "ab".repeat(120)));
+        let kept = outside.join("kept.txt");
+        for file in [&planted, &deep, &kept] {
+            fs::write(file, "x").unwrap();
+        }
+        let everyone = std::ffi::OsStr::new("*S-1-1-0:(F)");
+        icacls(&[planted.as_os_str(), "/grant".as_ref(), everyone]);
+        icacls(&[kept.as_os_str(), "/grant".as_ref(), everyone]);
+        let link = store.join("elsewhere");
+        let made = Command::new(crate::ops::system32("cmd.exe")).args(["/c", "mklink", "/J"]).arg(&link).arg(&outside).output().unwrap();
+        assert!(made.status.success());
+        let before = icacls(&[kept.as_os_str()]);
+
+        lock_down(&store, true).unwrap();
+
+        // "(F)" for Everyone is gone from the planted file; the language of the group names varies.
+        let after = icacls(&[planted.as_os_str()]);
+        assert!(!after.contains("Everyone"), "{after}");
+        assert_eq!(after.matches("(I)").count(), 3, "{after}");
+        assert!(fs::symlink_metadata(&link).is_err(), "the link is removed");
+        assert_eq!(icacls(&[kept.as_os_str()]), before, "what it pointed at is untouched");
+        assert!(lock_down(&base.join("absent"), true).is_err());
+        fs::remove_dir_all(&base).unwrap();
+    }
 }
 
 /// Which of Rid's two record stores something belongs in.
