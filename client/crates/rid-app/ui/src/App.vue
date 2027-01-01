@@ -2,7 +2,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { save } from "@tauri-apps/plugin-dialog";
-import { computed, onMounted, onUnmounted, ref, watch, watchEffect } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch, watchEffect } from "vue";
 import { actionItems, jump, report } from "./actions";
 import AiDialog from "./AiDialog.vue";
 import DropDialog from "./DropDialog.vue";
@@ -126,6 +126,15 @@ const tracedDialog = ref<HTMLDialogElement>();
 // The element exists only while there is a record to show; open it as a modal once it does.
 watch(tracedDialog, (el) => el?.showModal());
 const uninstaller = ref<InstanceType<typeof UninstallerView>>();
+const leftoversView = ref<InstanceType<typeof LeftoversView>>();
+/** The box shows what is ticked, not what was clicked: the question about folders may have been declined. */
+async function tickAllLeftovers(e: Event) {
+  const box = e.target as HTMLInputElement;
+  await leftoversView.value?.toggleAll();
+  await nextTick();
+  box.checked = !!leftoversView.value?.allTicked;
+  box.indeterminate = !!leftoversView.value?.someTicked && !box.checked;
+}
 
 const glyphs = {
   uninstaller: "M4 7l8-4 8 4v10l-8 4-8-4z M4 7l8 4 8-4 M12 11v10",
@@ -589,6 +598,17 @@ onUnmounted(() => removeEventListener("keydown", onKey));
         <h1 data-tauri-drag-region :title="title">{{ title }}</h1>
         <RSelect v-if="view === 'startup'" v-model="startup.group" class="header-select" :options="startupGroups.map((g) => ({ value: g, label: t(`st.${g}`) }))" />
         <RSelect v-if="view === 'leftovers'" v-model="leftovers.group" class="header-select" :options="orphanGroups" />
+        <label v-if="view === 'leftovers'" class="check header-check" :title="t('upd.chooseAll')">
+          <input
+            type="checkbox"
+            :disabled="!leftoversView?.canTickAll"
+            :checked="!!leftoversView?.allTicked"
+            :indeterminate="!!leftoversView?.someTicked && !leftoversView?.allTicked"
+            :aria-label="t('upd.chooseAll')"
+            @change="tickAllLeftovers"
+          />
+          <span>{{ t("upd.chooseAll") }}</span>
+        </label>
         <span class="spacer drag" data-tauri-drag-region></span>
         <div class="search">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10zM14 14l-3.5-3.5" /></svg>
@@ -646,7 +666,7 @@ onUnmounted(() => removeEventListener("keydown", onKey));
 
       <UninstallerView v-if="view === 'uninstaller'" ref="uninstaller" />
       <StartupView v-else-if="view === 'startup'" />
-      <LeftoversView v-else-if="view === 'leftovers'" />
+      <LeftoversView v-else-if="view === 'leftovers'" ref="leftoversView" />
       <UnlistedView v-else-if="view === 'unlisted'" />
       <UpdatesView v-else />
 

@@ -4,6 +4,7 @@ import { report } from "./actions";
 import { type Orphan, type OrphanCategory, type Report, api, formatSize, localMessage, targetText } from "./api";
 import { type MsgKey, t } from "./i18n";
 import { prefs } from "./prefs";
+import { selectAll } from "./review";
 import { filter, leftovers, orphanCategories, orphanChecked, refresh, refreshOrphans, spotlight } from "./store";
 import { confirmBox, showMenu, showHistory, showToast } from "./ui";
 
@@ -93,6 +94,19 @@ function toggleGroup(g: { items: Orphan[] }, checked: boolean) {
     else orphanChecked.delete(item.id);
   }
 }
+
+const allTicked = computed(() => rows.value.length > 0 && checkedItems.value.length === rows.value.length);
+const canTickAll = computed(() => rows.value.length > 0 && !leftovers.scanning && !removing.value);
+
+/** The box in the header: everything the category and the search show, folders only after a question. */
+async function toggleAll() {
+  const { clear, tick, ask } = selectAll(rows.value, orphanChecked);
+  if (clear) return toggleGroup({ items: rows.value }, false);
+  toggleGroup({ items: tick }, true);
+  if (ask.length && (await confirmBox(t("or.confirmFolders", ask.length)))) toggleGroup({ items: ask }, true);
+}
+
+defineExpose({ toggleAll, canTickAll, allTicked, someTicked: computed(() => checkedItems.value.length > 0) });
 
 function registryPath(key: string) {
   if (key.startsWith("HKLM\\")) return "HKEY_LOCAL_MACHINE" + key.slice(4);
@@ -196,7 +210,7 @@ onMounted(() => {
         <template v-else>
           <div v-for="g in groups" :key="g.category" class="orphan-group">
             <label class="check orphan-group-head">
-              <!-- Folders are guesses that can hold a program's data: no one click takes them all (#47). -->
+              <!-- Folders are guesses that can hold a program's data: no one click takes them all (#47). The box in the header asks first. -->
               <input
                 v-if="g.category !== 'folder'"
                 type="checkbox"

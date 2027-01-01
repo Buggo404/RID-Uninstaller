@@ -28,3 +28,15 @@ export function removableUnseen(found: Found[], mode: ReviewMode, now: { permane
   if (mode !== "auto" || now.permanent || now.forced || now.running) return false;
   return found.length > 0 && found.every(clear);
 }
+
+/**
+ * What one click on "select all" does to the leftovers `shown`. Folders are guesses that can hold a program's data
+ * (#47), so they are never ticked along with the rest but handed back to be asked about. Once the rest is ticked the
+ * next click clears everything, whether or not the folders were taken too.
+ */
+export function selectAll<T extends { id: string; category: string }>(shown: T[], ticked: { has(id: string): boolean }): { clear: boolean; tick: T[]; ask: T[] } {
+  const folders = shown.filter((o) => o.category === "folder");
+  const rest = shown.filter((o) => o.category !== "folder");
+  const clear = (rest.length ? rest : folders).every((o) => ticked.has(o.id));
+  return { clear, tick: clear ? [] : rest, ask: clear ? [] : folders.filter((o) => !ticked.has(o.id)) };
+}
