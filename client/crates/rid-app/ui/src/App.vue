@@ -586,7 +586,7 @@ onUnmounted(() => removeEventListener("keydown", onKey));
         >
           <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="glyphs.sidebar" /></svg>
         </button>
-        <h1 data-tauri-drag-region>{{ title }}</h1>
+        <h1 data-tauri-drag-region :title="title">{{ title }}</h1>
         <RSelect v-if="view === 'startup'" v-model="startup.group" class="header-select" :options="startupGroups.map((g) => ({ value: g, label: t(`st.${g}`) }))" />
         <RSelect v-if="view === 'leftovers'" v-model="leftovers.group" class="header-select" :options="orphanGroups" />
         <span class="spacer drag" data-tauri-drag-region></span>
