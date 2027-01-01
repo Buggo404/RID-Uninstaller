@@ -382,7 +382,7 @@ a {
 .header h1 {
   /* Gives way last: the search box and then the picker shrink to their least before the title loses a letter.
      It still can, so the window buttons are never pushed out of a narrow window. */
-  flex: 0 1 auto;
+  flex: 0 0.001 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -393,7 +393,7 @@ a {
 
 .search {
   position: relative;
-  flex: 0 1000000 232px;
+  flex: 0 1000000000 232px;
   /* Down to its icon when the title needs the room; it opens again while it is used or holds text. */
   min-width: 32px;
 }
@@ -417,8 +417,33 @@ a {
 }
 
 .header-select {
-  flex: 0 1000 clamp(132px, 19vw, 190px);
+  flex: 0 10 clamp(132px, 19vw, 190px);
   min-width: 110px;
+}
+
+/* Its text goes after the search box has shrunk and before the picker does, and goes whole: what does not fit
+   beside the box wraps below the edge. The box itself always stays. */
+.header .header-check {
+  flex: 0 10000 auto;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 0 6px;
+  min-width: 16px;
+  height: 26px;
+  overflow: clip;
+  /* Room for the focus ring. */
+  overflow-clip-margin: 3px;
+  white-space: nowrap;
+}
+
+.header .header-check input {
+  flex: none;
+  margin-block: 6px 5px;
+}
+
+.header .header-check span {
+  flex: none;
+  line-height: 26px;
 }
 
 .status {
