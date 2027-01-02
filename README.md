@@ -61,12 +61,12 @@ In the portable edition, `data` holds your settings and the records of what you 
 | Drag and drop | Drop shortcuts, programs or folders on the window, or on RID's desktop icon, to uninstall what they belong to. RID asks when the match is not clear. |
 | Installed programs | Browse registry and MSI entries, Microsoft Store apps, and software installed through Steam, Scoop and Chocolatey in one list. |
 | Post-uninstall scan | Review folders, registry entries, file associations, services and shortcuts tied to the program you just removed. Each finding shows its evidence. Usage records kept by Windows are listed separately and not preselected. Under **Preferences → Uninstall & quarantine** you can have everything selected, or removed to quarantine without showing the list. |
-| Leftovers overview | Look for broken references and possible remnants of earlier uninstalls without selecting a program first. |
+| Leftovers overview | Look for broken references and possible remnants of earlier uninstalls without selecting a program first. **Select all** checks everything the chosen category and the search show, and asks before it includes folders. |
 | Unlisted programs | Search a folder or drive for programs that have an uninstaller but are not registered with Windows, which is common for games. RID opens the uninstaller of Inno Setup and NSIS programs, one at a time and always with its own window. It does not run one whose program was moved or copied, or that could empty a folder shared by several programs. |
 | Force removal | Review and remove an app's remaining files and registry entries when its own uninstaller is missing or broken. |
 | Batch and silent uninstall | Click a program's icon to pick several and uninstall them together. Ctrl and Shift work as well. Use silent mode when the original installer supports it. |
 | Quarantine | Restore a cleanup batch, set a retention period or opt into permanent deletion. |
-| Install and trace | Run a setup through RID to record file and registry changes for later cleanup. It uses Event Tracing for Windows (ETW), without a custom driver. |
+| Install and trace | Run a setup through RID to record file and registry changes for later cleanup. The setup's own wizard is shown unless you choose a silent installation. It uses Event Tracing for Windows (ETW), without a custom driver. |
 | Startup | Inspect and manage Run keys, startup folders, scheduled tasks and Store startup entries. Available actions depend on the source. |
 | File Explorer | Enable context menu actions to uninstall an app from its shortcut or install and trace a setup file. |
 | Ask AI | Ask about a program, a startup entry or an item in the uninstall wizard. Use the project server or your own OpenAI-compatible provider. |
@@ -212,8 +212,22 @@ Thank you to the people who contributed code and translations:
 - [@stokeer](https://github.com/stokeer) — [Brazilian Portuguese interface](https://github.com/Buggo404/RID-Uninstaller/pull/2).
 - [@Cayetano97](https://github.com/Cayetano97) — [Spanish interface](https://github.com/Buggo404/RID-Uninstaller/pull/3) and [global leftovers scan, including developer caches](https://github.com/Buggo404/RID-Uninstaller/pull/8).
 - [@Yamenko](https://github.com/Yamenko) — [Russian interface](https://github.com/Buggo404/RID-Uninstaller/pull/5), [custom AI providers](https://github.com/Buggo404/RID-Uninstaller/pull/6) and [Russian wording for Leftovers](https://github.com/Buggo404/RID-Uninstaller/pull/9).
+- [@vexeno](https://github.com/vexeno) — [interface font, text size and zoom, and Steam icons](https://github.com/Buggo404/RID-Uninstaller/pull/23).
+- [@Lib-LOCALE](https://github.com/Lib-LOCALE) — [French interface](https://github.com/Buggo404/RID-Uninstaller/pull/27), [stricter checks of the rules server, helper channel and trace paths](https://github.com/Buggo404/RID-Uninstaller/pull/28) and [Catppuccin Frappé theme](https://github.com/Buggo404/RID-Uninstaller/pull/33).
+- [@07egta](https://github.com/07egta) — [Japanese interface](https://github.com/Buggo404/RID-Uninstaller/pull/36).
+- [@purusfons](https://github.com/purusfons) — [clearer separation of actions and details in Leftovers](https://github.com/Buggo404/RID-Uninstaller/pull/41).
 
-Thanks also to [@daiwenzh5](https://github.com/Buggo404/RID-Uninstaller/issues/4) for reporting duplicate updates and [@koshikai](https://github.com/Buggo404/RID-Uninstaller/issues/7) for proposing CLI exit codes, JSON output and reviewed cleanup plans.
+Thanks also to the people whose reports and ideas shaped RID:
+
+- [@daiwenzh5](https://github.com/Buggo404/RID-Uninstaller/issues/4) — duplicate entries in the update list.
+- [@koshikai](https://github.com/Buggo404/RID-Uninstaller/issues/7) — CLI exit codes, JSON output and reviewed cleanup plans.
+- [@wu8829](https://github.com/wu8829) — [drag and drop, global search and visible update progress](https://github.com/Buggo404/RID-Uninstaller/issues/10), and [wrong version numbers in updates](https://github.com/Buggo404/RID-Uninstaller/issues/13).
+- [@cristianmora28](https://github.com/Buggo404/RID-Uninstaller/issues/31) — finding programs that are not registered with Windows.
+- [@purusfons](https://github.com/purusfons) — [bulk selection in Leftovers](https://github.com/Buggo404/RID-Uninstaller/issues/39), and [reporting the false positive to Kaspersky](https://github.com/Buggo404/RID-Uninstaller/issues/35).
+- [@tykx1373](https://github.com/Buggo404/RID-Uninstaller/issues/45) — tracing failed WinGet updates to missing administrator rights, and testing the fix.
+- [@ariacosmos](https://github.com/Buggo404/RID-Uninstaller/issues/47) — tracking down a leftover scan that took data of a program in use.
+
+And to everyone else who [opened an issue](https://github.com/Buggo404/RID-Uninstaller/issues?q=is%3Aissue).
 
 [All contributors](https://github.com/Buggo404/RID-Uninstaller/graphs/contributors) · [Translation strings](client/crates/rid-app/ui/src/i18n.ts) — new translations and corrections are welcome.
 
@@ -280,12 +294,12 @@ RID 是一款适用于 Windows 10 / 11（x64）的免费开源卸载工具。使
 | 拖放卸载 | 把快捷方式、程序或文件夹拖进窗口，或拖到 RID 的桌面图标上，即可卸载对应的软件。无法确定归属时由你选择。 |
 | 已安装程序 | 在同一列表查看注册表登记的程序、MSI、Microsoft Store 应用，以及 Steam、Scoop 和 Chocolatey 安装的软件。 |
 | 卸载后扫描 | 查找与刚卸载的程序有关的文件夹、注册表项、文件关联、服务和快捷方式，逐项显示依据。Windows 自己留下的使用记录单独列出，默认不勾选。 |
-| 残留总览 | 不必先选中程序，也能查找失效引用和以前卸载软件时可能留下的内容。 |
+| 残留总览 | 不必先选中程序，也能查找失效引用和以前卸载软件时可能留下的内容。“全选”会勾选当前类别和搜索条件下的所有结果，包含文件夹时会先询问。 |
 | 查找未登记程序 | 在指定文件夹或磁盘里查找带有卸载程序、但没有在 Windows 中登记的程序（常见于游戏）。对 Inno Setup 和 NSIS 程序，RID 每次打开一个卸载程序，并始终显示它自己的窗口。程序被移动或复制过，或卸载程序可能清空多个程序共用的文件夹时，RID 不会运行它。 |
 | 强制删除 | 卸载器损坏或丢失时，检查并清理程序留下的文件和注册表项。 |
 | 批量与静默卸载 | 点击程序图标即可多选并一起卸载，也可使用 Ctrl 和 Shift 选择。原安装程序支持时，可以使用静默模式。 |
 | 隔离区 | 按批次还原、设置保留时长，也可以选择永久删除。 |
-| 安装并追踪 | 通过 RID 运行安装包，记录文件和注册表变化，供日后清理。使用 Windows 自带的事件追踪（ETW），无需另装驱动。 |
+| 安装并追踪 | 通过 RID 运行安装包，记录文件和注册表变化，供日后清理。默认显示安装向导，也可以选择静默安装。使用 Windows 自带的事件追踪（ETW），无需另装驱动。 |
 | 启动项 | 查看和管理注册表 Run 项、启动文件夹、计划任务和商店应用的启动项。可用操作取决于来源。 |
 | 资源管理器右键菜单 | 启用后，可右键快捷方式卸载对应程序，或右键安装包选择“安装并追踪”。 |
 | 询问 AI | 分析程序、启动项或卸载向导中的残留项。可使用项目服务，也可配置自己的 OpenAI 兼容接口。 |
@@ -422,8 +436,22 @@ docker compose up -d --build
 - [@stokeer](https://github.com/stokeer)：[巴西葡萄牙语界面](https://github.com/Buggo404/RID-Uninstaller/pull/2)。
 - [@Cayetano97](https://github.com/Cayetano97)：[西班牙语界面](https://github.com/Buggo404/RID-Uninstaller/pull/3)和[全局残留扫描及开发工具缓存](https://github.com/Buggo404/RID-Uninstaller/pull/8)。
 - [@Yamenko](https://github.com/Yamenko)：[俄语界面](https://github.com/Buggo404/RID-Uninstaller/pull/5)、[自定义 AI 服务](https://github.com/Buggo404/RID-Uninstaller/pull/6)和[残留页俄语翻译优化](https://github.com/Buggo404/RID-Uninstaller/pull/9)。
+- [@vexeno](https://github.com/vexeno)：[界面字体、字号、缩放和 Steam 图标](https://github.com/Buggo404/RID-Uninstaller/pull/23)。
+- [@Lib-LOCALE](https://github.com/Lib-LOCALE)：[法语界面](https://github.com/Buggo404/RID-Uninstaller/pull/27)、[加强对规则服务器地址、提权通信和追踪文件路径的检查](https://github.com/Buggo404/RID-Uninstaller/pull/28)和 [Catppuccin Frappé 主题](https://github.com/Buggo404/RID-Uninstaller/pull/33)。
+- [@07egta](https://github.com/07egta)：[日语界面](https://github.com/Buggo404/RID-Uninstaller/pull/36)。
+- [@purusfons](https://github.com/purusfons)：[残留页操作区与详情的分隔](https://github.com/Buggo404/RID-Uninstaller/pull/41)。
 
-也感谢 [@daiwenzh5](https://github.com/Buggo404/RID-Uninstaller/issues/4) 反馈更新列表重复的问题，感谢 [@koshikai](https://github.com/Buggo404/RID-Uninstaller/issues/7) 提出命令行退出码、JSON 输出和按审核清单清理的建议。
+也感谢这些朋友的反馈和建议，它们直接影响了 RID 的改进：
+
+- [@daiwenzh5](https://github.com/Buggo404/RID-Uninstaller/issues/4)：反馈更新列表重复的问题。
+- [@koshikai](https://github.com/Buggo404/RID-Uninstaller/issues/7)：提出命令行退出码、JSON 输出和按审核清单清理。
+- [@wu8829](https://github.com/wu8829)：提出[拖放卸载、全局搜索和更新过程可视化](https://github.com/Buggo404/RID-Uninstaller/issues/10)，并反馈[更新页版本号错误](https://github.com/Buggo404/RID-Uninstaller/issues/13)。
+- [@cristianmora28](https://github.com/Buggo404/RID-Uninstaller/issues/31)：提出查找未在 Windows 登记的程序。
+- [@purusfons](https://github.com/purusfons)：提出[残留页批量勾选](https://github.com/Buggo404/RID-Uninstaller/issues/39)，并[向卡巴斯基提交误报](https://github.com/Buggo404/RID-Uninstaller/issues/35)。
+- [@tykx1373](https://github.com/Buggo404/RID-Uninstaller/issues/45)：定位 WinGet 更新因缺少管理员权限而失败的原因，并实测修复。
+- [@ariacosmos](https://github.com/Buggo404/RID-Uninstaller/issues/47)：查明残留扫描误列正在使用的程序数据。
+
+也感谢每一位[提交过 issue](https://github.com/Buggo404/RID-Uninstaller/issues?q=is%3Aissue) 的朋友。
 
 [查看全部贡献者](https://github.com/Buggo404/RID-Uninstaller/graphs/contributors) · [界面翻译文件](client/crates/rid-app/ui/src/i18n.ts) · 欢迎提交新语言或修正现有译文。
 
